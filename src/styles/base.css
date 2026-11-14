@@ -2,8 +2,10 @@
 @import '@fortawesome/fontawesome-free/css/all.min.css';
 
 :root {
+	--action-button-height: 44px;
+	--action-button-padding-inline: 16px;
 	color-scheme: light;
-	font-family: 'DM Sans', sans-serif;
+	font-family: var(--font-body);
 	font-synthesis: none;
 	line-height: 1.5;
 	color: var(--ink);
@@ -12,7 +14,27 @@
 
 * { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; }
+* {
+	scrollbar-color: var(--scrollbar-thumb) transparent;
+	scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { border: 1px solid transparent; border-radius: 999px; background-color: var(--scrollbar-thumb); background-clip: padding-box; }
+*::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button:single-button,
+*::-webkit-scrollbar-button:vertical:decrement,
+*::-webkit-scrollbar-button:vertical:increment,
+*::-webkit-scrollbar-button:horizontal:decrement,
+*::-webkit-scrollbar-button:horizontal:increment,
+*::-webkit-scrollbar-button:vertical:start:decrement,
+*::-webkit-scrollbar-button:vertical:end:increment,
+*::-webkit-scrollbar-button:horizontal:start:decrement,
+*::-webkit-scrollbar-button:horizontal:end:increment { display: none !important; width: 0 !important; height: 0 !important; min-width: 0 !important; min-height: 0 !important; background: transparent !important; }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+html { scroll-behavior: smooth; font-size: clamp(13px, calc(-4px + 1.125vw), 14px); }
 
 body { margin: 0; min-width: 320px; overflow-x: hidden; background: var(--page); }
 
@@ -25,3 +47,9 @@ a:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 button { font: inherit; }
+
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="file"]):not([type="color"]):not([type="range"]), select, textarea):focus-visible {
+	outline: 0;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent);
+}

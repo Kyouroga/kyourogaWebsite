@@ -1,0 +1,1691 @@
+import { normalizeProfileLink } from './utils/profileLinks';
+
+interface D1PreparedStatement {
+	bind(...values: string[]): D1PreparedStatement;
+	run(): Promise<{ meta?: { changes?: number } }>;
+	first<T>(): Promise<T | null>;
+	all<T>(): Promise<{ results: T[] }>;
+}
+
+interface D1Database {
+	prepare(query: string): D1PreparedStatement;
+	batch(statements: D1PreparedStatement[]): Promise<unknown[]>;
+}
+
+interface RateLimitBinding {
+	limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+interface WorkerEnvironment {
+	ASSETS: { fetch(request: Request): Promise<Response> };
+	IDEAS_DB: D1Database;
+	IDEA_SUBMISSION_LIMITER: RateLimitBinding;
+	MEMBER_LOGIN_LIMITER: RateLimitBinding;
+	MEMBER_ACCOUNT_LOGIN_LIMITER: RateLimitBinding;
+	MEMBER_REPLY_LIMITER: RateLimitBinding;
+	RESEND_API_KEY: string;
+	IDEAS_FROM_EMAIL: string;
+	IDEA_REPLY_TO: string;
+	LOCAL_EMAIL_PREVIEW?: string;
+}
+
+interface WorkerHandler {
+	fetch(request: Request, env: WorkerEnvironment): Promise<Response>;
+}
+
+interface IdeaSubmission {
+	name: string;
+	email: string;
+	title: string;
+	description: string;
+}
+
+interface WorkspaceIdeaRecord extends IdeaSubmission {
+	id: string;
+	created_at: string;
+	is_read?: boolean;
+}
+
+interface IdeaReplyRecord {
+	id: string;
+	developer_name: string;
+	body: string;
+	created_at: string;
+	email_status: 'pending' | 'sent' | 'failed' | 'preview';
+}
+
+interface OrganizationMemberProfile {
+	name: string;
+	email: string;
+	role: string;
+	bio: string;
+	profile_links: string[];
+	public_note: string;
+	is_admin_staff: boolean;
+	is_public: boolean;
+}
+
+interface OrganizationMemberAccount extends OrganizationMemberProfile {
+	id: string;
+	is_active?: number;
+	password_salt?: string;
+	password_hash?: string;
+}
+
+interface StoredOrganizationMemberAccount extends Omit<OrganizationMemberAccount, 'profile_links' | 'is_admin_staff' | 'is_public'> {
+	profile_links: string;
+	is_admin_staff: number;
+	is_public: number;
+}
+
+const ORGANIZATION_ROLES = ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'] as const;
+type OrganizationRole = typeof ORGANIZATION_ROLES[number];
+
+interface OutgoingEmail {
+	to: string;
+	subject: string;
+	html: string;
+	text: string;
+	replyTo?: string;
+}
+
+type EmailDelivery = 'sent' | 'preview' | 'failed';
+
+const MEMBER_SESSION_COOKIE = '__Host-kyouroga_member_session';
+const LOCAL_MEMBER_SESSION_COOKIE = 'kyouroga_member_session';
+const SESSION_DURATION_SECONDS = 24 * 60 * 60;
+const PASSWORD_ITERATIONS = 210_000;
+
+function jsonResponse(body: Record<string, unknown>, status: number): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: {
+			'Content-Type': 'application/json; charset=utf-8',
+			'Cache-Control': 'no-store',
+			'X-Content-Type-Options': 'nosniff',
+			'Referrer-Policy': 'no-referrer',
+		},
+	});
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hexValue: string): Uint8Array<ArrayBuffer> {
+	if (!/^(?:[0-9a-f]{2})+$/i.test(hexValue)) {
+		throw new Error('Stored cryptographic value is invalid.');
+	}
+	const bytes = new Uint8Array(hexValue.length / 2);
+	for (let index = 0; index < bytes.length; index += 1) {
+		bytes[index] = Number.parseInt(hexValue.slice(index * 2, index * 2 + 2), 16);
+	}
+	return bytes;
+}
+
+function constantTimeEqual(left: string, right: string): boolean {
+	let difference = left.length ^ right.length;
+	const length = Math.max(left.length, right.length);
+	for (let index = 0; index < length; index += 1) {
+		difference |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0);
+	}
+	return difference === 0;
+}
+
+async function hashPassword(password: string, salt: Uint8Array<ArrayBuffer>): Promise<string> {
+	const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+	const bits = await crypto.subtle.deriveBits({
+		name: 'PBKDF2',
+		salt,
+		iterations: PASSWORD_ITERATIONS,
+		hash: 'SHA-256',
+	}, key, 256);
+	return bytesToHex(new Uint8Array(bits));
+}
+
+async function sha256(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return bytesToHex(new Uint8Array(digest));
+}
+
+function getUserAgent(request: Request): string {
+	return (request.headers.get('User-Agent') || '').slice(0, 512);
+}
+
+function securityEventStatement(
+	env: WorkerEnvironment,
+	memberId: string,
+	eventType: string,
+	request: Request,
+	createdAt = new Date().toISOString(),
+): D1PreparedStatement {
+	return env.IDEAS_DB.prepare(
+		'INSERT INTO organization_member_security_events (id, member_id, event_type, user_agent, created_at) VALUES (?, ?, ?, ?, ?)',
+	).bind(crypto.randomUUID(), memberId, eventType, getUserAgent(request), createdAt);
+}
+
+function getCookie(request: Request, name: string): string | null {
+	const cookieHeader = request.headers.get('Cookie');
+	if (!cookieHeader) {
+		return null;
+	}
+	for (const cookie of cookieHeader.split(';')) {
+		const separator = cookie.indexOf('=');
+		if (separator >= 0 && cookie.slice(0, separator).trim() === name) {
+			return cookie.slice(separator + 1).trim();
+		}
+	}
+	return null;
+}
+
+function getMemberSessionCookieName(request: Request, env: WorkerEnvironment): string {
+	return env.LOCAL_EMAIL_PREVIEW === 'true' && new URL(request.url).protocol === 'http:'
+		? LOCAL_MEMBER_SESSION_COOKIE
+		: MEMBER_SESSION_COOKIE;
+}
+
+function memberSessionCookie(request: Request, env: WorkerEnvironment, sessionToken: string, maxAge: number): string {
+	const cookieName = getMemberSessionCookieName(request, env);
+	const secureAttribute = cookieName === MEMBER_SESSION_COOKIE ? '; Secure' : '';
+	return `${cookieName}=${sessionToken}; Path=/; HttpOnly${secureAttribute}; SameSite=Strict; Max-Age=${maxAge}`;
+}
+
+function hasSameOrigin(request: Request, env: WorkerEnvironment): boolean {
+	const origin = request.headers.get('Origin');
+	const requestUrl = new URL(request.url);
+	if (origin === requestUrl.origin) {
+		return true;
+	}
+	if (env.LOCAL_EMAIL_PREVIEW !== 'true') {
+		return false;
+	}
+	const forwardedHost = request.headers.get('X-Forwarded-Host');
+	if (!origin || !forwardedHost) {
+		return false;
+	}
+	try {
+		return origin === new URL(`${requestUrl.protocol}//${forwardedHost}`).origin;
+	} catch {
+		return false;
+	}
+}
+
+async function readJsonBody(request: Request, maxBytes: number): Promise<unknown | null> {
+	if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+		return null;
+	}
+	const contentLength = Number(request.headers.get('Content-Length') || 0);
+	if (contentLength > maxBytes) {
+		return null;
+	}
+	const body = await request.text();
+	if (new TextEncoder().encode(body).length > maxBytes) {
+		return null;
+	}
+	try {
+		return JSON.parse(body);
+	} catch {
+		return null;
+	}
+}
+
+function getClientIp(request: Request): string | null {
+	return request.headers.get('CF-Connecting-IP');
+}
+
+async function checkRateLimit(binding: RateLimitBinding, key: string): Promise<boolean> {
+	try {
+		const rateLimitResponse = await binding.limit({ key });
+		return rateLimitResponse.success;
+	} catch (error) {
+		console.error('A rate limiter failed.', error);
+		throw error;
+	}
+}
+
+async function getAuthenticatedMember(request: Request, env: WorkerEnvironment): Promise<OrganizationMemberAccount | null> {
+	const token = getCookie(request, getMemberSessionCookieName(request, env));
+	if (!token || !/^[0-9a-f]{64}$/i.test(token)) {
+		return null;
+	}
+	const tokenHash = await sha256(token);
+	const now = new Date().toISOString();
+	const member = await env.IDEAS_DB.prepare(
+		'SELECT m.id, m.name, m.email, m.role, m.bio, m.profile_links, m.public_note, m.is_admin_staff, m.is_public FROM organization_member_sessions s JOIN organization_members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1',
+	).bind(tokenHash, now).first<StoredOrganizationMemberAccount>();
+	return member ? {
+		...member,
+		profile_links: parseProfileLinks(member.profile_links),
+		is_admin_staff: member.is_admin_staff === 1,
+		is_public: member.is_public === 1,
+	} : null;
+}
+
+function isOrganizationMemberLogin(input: unknown): input is { email: string; password: string } {
+	if (typeof input !== 'object' || input === null) {
+		return false;
+	}
+	const credentials = input as Record<string, unknown>;
+	return typeof credentials.email === 'string'
+		&& credentials.email.length <= 254
+		&& /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(credentials.email)
+		&& typeof credentials.password === 'string'
+		&& credentials.password.length >= 1
+		&& credentials.password.length <= 128;
+}
+
+function apiMethodNotAllowed(): Response {
+	return jsonResponse({ message: 'Method not allowed.' }, 405);
+}
+
+async function requireOrganizationMember(request: Request, env: WorkerEnvironment): Promise<OrganizationMemberAccount | Response> {
+	try {
+		const member = await getAuthenticatedMember(request, env);
+		return member || jsonResponse({ message: 'Please sign in to continue.' }, 401);
+	} catch (error) {
+		console.error('Could not validate an organization member session.', error);
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+}
+
+function parseProfileLinks(value: string): string[] {
+	const links: unknown = JSON.parse(value);
+	if (!Array.isArray(links) || links.some((link) => typeof link !== 'string' && link !== null)) {
+		throw new Error('Stored profile links are invalid.');
+	}
+	return links.filter((link): link is string => typeof link === 'string' && Boolean(link.trim())).slice(0, 4);
+}
+
+function normalizeProfileLinks(input: unknown): string[] | null {
+	if (!Array.isArray(input) || input.length > 4 || input.some((link) => typeof link !== 'string')) {
+		return null;
+	}
+	const links: string[] = [];
+	for (const value of input) {
+		const normalized = normalizeProfileLink(value);
+		if (normalized === null) {
+			return null;
+		}
+		if (normalized) {
+			links.push(normalized);
+		}
+	}
+	return links;
+}
+
+function isOrganizationMemberProfile(input: unknown): input is Record<string, unknown> & {
+	bio: string;
+	profile_links: unknown[];
+	public_note: string;
+} {
+	if (typeof input !== 'object' || input === null) {
+		return false;
+	}
+	const profile = input as Record<string, unknown>;
+	return typeof profile.bio === 'string'
+		&& profile.bio.trim().length > 0
+		&& profile.bio.trim().length <= 800
+		&& Array.isArray(profile.profile_links)
+		&& typeof profile.public_note === 'string'
+		&& profile.public_note.trim().length <= 60;
+}
+
+function isOrganizationRole(role: unknown): role is OrganizationRole {
+	return typeof role === 'string' && ORGANIZATION_ROLES.some((candidate) => candidate === role);
+}
+
+function canManageOrganization(member: OrganizationMemberAccount): boolean {
+	return member.role === 'Lead Developer' || member.is_admin_staff;
+}
+
+function canAccessIdeas(member: OrganizationMemberAccount): boolean {
+	return member.role === 'Lead Developer' || member.role === 'Developer' || member.role === 'Collaborator';
+}
+
+async function getPublicOrganizationMembers(env: WorkerEnvironment): Promise<Response> {
+	try {
+		const profileQuery = await env.IDEAS_DB.prepare(
+			'SELECT name, role, bio, profile_links, public_note FROM organization_members WHERE is_active = 1 AND is_public = 1 ORDER BY name COLLATE NOCASE',
+		).all<Omit<StoredOrganizationMemberAccount, 'id' | 'email' | 'is_active' | 'is_admin_staff' | 'is_public' | 'password_salt' | 'password_hash'>>();
+		return jsonResponse({ members: profileQuery.results.map((profile) => ({
+			name: profile.name,
+			role: profile.role,
+			bio: profile.bio,
+			profile_links: parseProfileLinks(profile.profile_links),
+			public_note: profile.public_note,
+		})) }, 200);
+	} catch (error) {
+		console.error('Could not load public organization member profiles.', error);
+		return jsonResponse({ message: 'Member profiles are unavailable right now.' }, 503);
+	}
+}
+
+async function loginOrganizationMember(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The sign-in request could not be accepted.' }, 403);
+	}
+	const ip = getClientIp(request);
+	if (!ip) {
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+	let allowed: boolean;
+	try {
+		allowed = await checkRateLimit(env.MEMBER_LOGIN_LIMITER, ip);
+	} catch {
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+	if (!allowed) {
+		return jsonResponse({ message: 'Too many sign-in attempts. Please wait a minute and try again.' }, 429);
+	}
+	const loginRequest = await readJsonBody(request, 2048);
+	if (!isOrganizationMemberLogin(loginRequest)) {
+		return jsonResponse({ message: 'Enter a valid email address and password.' }, 400);
+	}
+	const email = loginRequest.email.trim().toLowerCase();
+	let accountAllowed: boolean;
+	try {
+		accountAllowed = await checkRateLimit(env.MEMBER_ACCOUNT_LOGIN_LIMITER, email);
+	} catch {
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+	if (!accountAllowed) {
+		return jsonResponse({ message: 'Too many sign-in attempts for this account. Please wait a minute and try again.' }, 429);
+	}
+
+	let member: StoredOrganizationMemberAccount | null;
+	try {
+		member = await env.IDEAS_DB.prepare(
+			'SELECT id, name, email, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash FROM organization_members WHERE email = ? COLLATE NOCASE AND is_active = 1',
+		).bind(email).first<StoredOrganizationMemberAccount>();
+	} catch (error) {
+		console.error('Could not look up an organization member account.', error);
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+
+	let passwordMatches = false;
+	try {
+		const salt = member?.password_salt ? hexToBytes(member.password_salt) : new Uint8Array(16);
+		const expectedHash = member?.password_hash ?? '0'.repeat(64);
+		const actualHash = await hashPassword(loginRequest.password, salt);
+		passwordMatches = Boolean(member?.password_salt && member.password_hash)
+			&& constantTimeEqual(actualHash, expectedHash);
+	} catch (error) {
+		console.error('Could not verify organization member credentials.', error);
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+	if (!member || !passwordMatches) {
+		return jsonResponse({ message: 'Email or password is incorrect.' }, 401);
+	}
+
+	const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+	const tokenHash = await sha256(token);
+	const createdAt = new Date();
+	const expiresAt = new Date(createdAt.getTime() + SESSION_DURATION_SECONDS * 1000).toISOString();
+	try {
+		await env.IDEAS_DB.prepare('DELETE FROM organization_member_sessions WHERE expires_at <= ?')
+			.bind(createdAt.toISOString()).run();
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				'INSERT INTO organization_member_sessions (token_hash, member_id, created_at, expires_at, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
+			).bind(tokenHash, member.id, createdAt.toISOString(), expiresAt, getUserAgent(request), createdAt.toISOString()),
+			securityEventStatement(env, member.id, 'signed_in', request, createdAt.toISOString()),
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_security_events WHERE created_at <= ?',
+			).bind(new Date(createdAt.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString()),
+		]);
+	} catch (error) {
+		console.error('Could not create an organization member session.', error);
+		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
+	}
+	const response = jsonResponse({ message: 'Signed in.' }, 200);
+	response.headers.set('Set-Cookie', memberSessionCookie(request, env, token, SESSION_DURATION_SECONDS));
+	return response;
+}
+
+async function logoutOrganizationMember(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The sign-out request could not be accepted.' }, 403);
+	}
+	const token = getCookie(request, getMemberSessionCookieName(request, env));
+	if (token && /^[0-9a-f]{64}$/i.test(token)) {
+		try {
+			await env.IDEAS_DB.prepare('DELETE FROM organization_member_sessions WHERE token_hash = ?')
+				.bind(await sha256(token)).run();
+		} catch (error) {
+			console.error('Could not revoke an organization member session.', error);
+			return jsonResponse({ message: 'Could not sign out. Please try again.' }, 503);
+		}
+	}
+	const response = jsonResponse({ message: 'Signed out.' }, 200);
+	response.headers.set('Set-Cookie', memberSessionCookie(request, env, '', 0));
+	return response;
+}
+
+async function refreshOrganizationMemberSession(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const token = getCookie(request, getMemberSessionCookieName(request, env));
+	if (!token || !/^[0-9a-f]{64}$/i.test(token)) {
+		return jsonResponse({ message: 'Please sign in to continue.' }, 401);
+	}
+	const now = new Date();
+	const expiresAt = new Date(now.getTime() + SESSION_DURATION_SECONDS * 1000).toISOString();
+	try {
+		await env.IDEAS_DB.prepare(
+			'UPDATE organization_member_sessions SET expires_at = ?, last_seen_at = ? WHERE token_hash = ? AND expires_at > ?',
+		).bind(expiresAt, now.toISOString(), await sha256(token), now.toISOString()).run();
+		const response = jsonResponse({ member: { id: member.id, name: member.name, email: member.email } }, 200);
+		response.headers.set('Set-Cookie', memberSessionCookie(request, env, token, SESSION_DURATION_SECONDS));
+		return response;
+	} catch (error) {
+		console.error('Could not refresh an organization member session.', error);
+		return jsonResponse({ message: 'Your session could not be refreshed right now.' }, 503);
+	}
+}
+
+async function changeOrganizationMemberPassword(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The password could not be changed.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const input = await readJsonBody(request, 2048);
+	if (typeof input !== 'object' || input === null) {
+		return jsonResponse({ message: 'Enter your current password and a new password.' }, 400);
+	}
+	const values = input as Record<string, unknown>;
+	if (typeof values.new_password === 'string'
+		&& typeof values.confirm_password === 'string'
+		&& values.new_password !== values.confirm_password) {
+		return jsonResponse({ message: 'New password and confirmation do not match.' }, 400);
+	}
+	if (typeof values.current_password !== 'string'
+		|| values.current_password.length < 1
+		|| values.current_password.length > 128
+		|| typeof values.new_password !== 'string'
+		|| values.new_password.length < 14
+		|| values.new_password.length > 128
+		|| typeof values.confirm_password !== 'string') {
+		return jsonResponse({ message: 'New passwords must be between 14 and 128 characters.' }, 400);
+	}
+	try {
+		const credentials = await env.IDEAS_DB.prepare(
+			'SELECT password_salt, password_hash FROM organization_members WHERE id = ? AND is_active = 1',
+		).bind(member.id).first<{ password_salt: string; password_hash: string }>();
+		if (!credentials) {
+			return jsonResponse({ message: 'This account is unavailable.' }, 401);
+		}
+		const currentHash = await hashPassword(values.current_password, hexToBytes(credentials.password_salt));
+		if (!constantTimeEqual(currentHash, credentials.password_hash)) {
+			return jsonResponse({ message: 'Your current password is incorrect.' }, 400);
+		}
+		const salt = crypto.getRandomValues(new Uint8Array(16));
+		const passwordHash = await hashPassword(values.new_password, salt);
+		const sessionToken = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+		const sessionHash = await sha256(sessionToken);
+		const createdAt = new Date();
+		const expiresAt = new Date(createdAt.getTime() + SESSION_DURATION_SECONDS * 1000).toISOString();
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET password_salt = ?, password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?',
+			).bind(bytesToHex(salt), passwordHash, createdAt.toISOString(), createdAt.toISOString(), member.id),
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_sessions WHERE member_id = ?',
+			).bind(member.id),
+			env.IDEAS_DB.prepare(
+				'INSERT INTO organization_member_sessions (token_hash, member_id, created_at, expires_at, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
+			).bind(sessionHash, member.id, createdAt.toISOString(), expiresAt, getUserAgent(request), createdAt.toISOString()),
+			securityEventStatement(env, member.id, 'password_changed', request, createdAt.toISOString()),
+		]);
+		const response = jsonResponse({ message: 'Your password has been changed.' }, 200);
+		response.headers.set('Set-Cookie', memberSessionCookie(request, env, sessionToken, SESSION_DURATION_SECONDS));
+		return response;
+	} catch (error) {
+		console.error('Could not change an organization member password.', error);
+		return jsonResponse({ message: 'Your password could not be changed right now.' }, 503);
+	}
+}
+
+async function getOrganizationMemberSecurity(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const token = getCookie(request, getMemberSessionCookieName(request, env));
+	if (!token || !/^[0-9a-f]{64}$/i.test(token)) {
+		return jsonResponse({ message: 'Please sign in to continue.' }, 401);
+	}
+	try {
+		const now = new Date().toISOString();
+		await env.IDEAS_DB.prepare('DELETE FROM organization_member_sessions WHERE expires_at <= ?')
+			.bind(now).run();
+		const sessions = await env.IDEAS_DB.prepare(
+			'SELECT token_hash, user_agent, created_at, last_seen_at, expires_at FROM organization_member_sessions WHERE member_id = ? AND expires_at > ? ORDER BY last_seen_at DESC LIMIT 20',
+		).bind(member.id, now).all<{
+			token_hash: string;
+			user_agent: string;
+			created_at: string;
+			last_seen_at: string;
+			expires_at: string;
+		}>();
+		const events = await env.IDEAS_DB.prepare(
+			'SELECT event_type, user_agent, created_at FROM organization_member_security_events WHERE member_id = ? AND created_at > ? ORDER BY created_at DESC LIMIT 20',
+		).bind(member.id, new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString()).all<{
+			event_type: string;
+			user_agent: string;
+			created_at: string;
+		}>();
+		const account = await env.IDEAS_DB.prepare(
+			'SELECT password_changed_at FROM organization_members WHERE id = ? AND is_active = 1',
+		).bind(member.id).first<{ password_changed_at: string | null }>();
+		const currentTokenHash = await sha256(token);
+		return jsonResponse({
+			password_changed_at: account?.password_changed_at ?? null,
+			active_sessions: sessions.results.map((session) => ({
+				current: constantTimeEqual(session.token_hash, currentTokenHash),
+				user_agent: session.user_agent,
+				created_at: session.created_at,
+				last_seen_at: session.last_seen_at,
+				expires_at: session.expires_at,
+			})),
+			events: events.results,
+		}, 200);
+	} catch (error) {
+		console.error('Could not load organization member security settings.', error);
+		return jsonResponse({ message: 'Security settings are unavailable right now.' }, 503);
+	}
+}
+
+async function revokeOtherOrganizationMemberSessions(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The session request could not be accepted.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const token = getCookie(request, getMemberSessionCookieName(request, env));
+	if (!token || !/^[0-9a-f]{64}$/i.test(token)) {
+		return jsonResponse({ message: 'Please sign in to continue.' }, 401);
+	}
+	try {
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_sessions WHERE member_id = ? AND token_hash != ?',
+			).bind(member.id, await sha256(token)),
+			securityEventStatement(env, member.id, 'sessions_revoked', request),
+		]);
+		return jsonResponse({ message: 'Other sessions have been signed out.' }, 200);
+	} catch (error) {
+		console.error('Could not revoke other organization member sessions.', error);
+		return jsonResponse({ message: 'Other sessions could not be signed out right now.' }, 503);
+	}
+}
+
+async function revokeAllOrganizationMemberSessions(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The session request could not be accepted.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	try {
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare('DELETE FROM organization_member_sessions WHERE member_id = ?').bind(member.id),
+			securityEventStatement(env, member.id, 'sessions_revoked', request),
+		]);
+		const response = jsonResponse({ message: 'All sessions have been signed out. Sign in again to continue.' }, 200);
+		response.headers.set('Set-Cookie', memberSessionCookie(request, env, '', 0));
+		return response;
+	} catch (error) {
+		console.error('Could not revoke organization member sessions.', error);
+		return jsonResponse({ message: 'Sessions could not be signed out right now.' }, 503);
+	}
+}
+
+async function getOrganizationMemberProfile(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	return jsonResponse({
+		profile: {
+			id: member.id,
+			name: member.name,
+			email: member.email,
+			role: member.role,
+			bio: member.bio,
+			profile_links: member.profile_links,
+			public_note: member.public_note,
+			is_admin_staff: member.is_admin_staff,
+			is_public: member.is_public,
+		},
+	}, 200);
+}
+
+async function updateOrganizationMemberProfile(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The profile could not be updated.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const profileInput = await readJsonBody(request, 7000);
+	if (!isOrganizationMemberProfile(profileInput)) {
+		return jsonResponse({ message: 'Check the required fields, character limits, and up to four valid profile links.' }, 400);
+	}
+	const profileLinks = normalizeProfileLinks(profileInput.profile_links);
+	if (!profileLinks) {
+		return jsonResponse({ message: 'Enter up to four valid profile links. Links must use https://.' }, 400);
+	}
+	const profile = {
+		name: member.name,
+		role: member.role,
+		bio: profileInput.bio.trim(),
+		profile_links: profileLinks,
+		public_note: profileInput.public_note.trim(),
+	};
+	try {
+		await env.IDEAS_DB.prepare(
+			'UPDATE organization_members SET bio = ?, profile_links = ?, public_note = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+		).bind(
+			profile.bio,
+			JSON.stringify(profile.profile_links),
+			profile.public_note,
+			new Date().toISOString(),
+			member.id,
+		).run();
+		return jsonResponse({
+			message: 'Your profile has been saved.',
+			profile: { ...profile, email: member.email, is_admin_staff: member.is_admin_staff, is_public: member.is_public },
+		}, 200);
+	} catch (error) {
+		console.error('Could not save an organization member profile.', error);
+		return jsonResponse({ message: 'Your profile could not be saved right now.' }, 503);
+	}
+}
+
+async function getManagedOrganizationMembers(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!canManageOrganization(member)) {
+		return jsonResponse({ message: 'You do not have permission to manage organization members.' }, 403);
+	}
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			'SELECT id, email, name, role, bio, profile_links, public_note, is_admin_staff, is_public FROM organization_members WHERE is_active = 1 AND id != ? ORDER BY name COLLATE NOCASE',
+		).bind(member.id).all<StoredOrganizationMemberAccount>();
+		return jsonResponse({ members: result.results.map((managedMember) => ({
+			id: managedMember.id,
+			email: managedMember.email,
+			name: managedMember.name,
+			role: managedMember.role,
+			bio: managedMember.bio,
+			profile_links: parseProfileLinks(managedMember.profile_links),
+			public_note: managedMember.public_note,
+			is_admin_staff: managedMember.is_admin_staff === 1,
+			is_public: managedMember.is_public === 1,
+		})) }, 200);
+	} catch (error) {
+		console.error('Could not load organization members for management.', error);
+		return jsonResponse({ message: 'Could not load organization members right now.' }, 503);
+	}
+}
+
+async function createManagedOrganizationMember(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The member account could not be created.' }, 403);
+	}
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!canManageOrganization(actor)) {
+		return jsonResponse({ message: 'You do not have permission to create organization members.' }, 403);
+	}
+	const input = await readJsonBody(request, 4096);
+	if (typeof input !== 'object' || input === null) {
+		return jsonResponse({ message: 'Enter the member details and an initial password.' }, 400);
+	}
+	const values = input as Record<string, unknown>;
+	const email = typeof values.email === 'string' ? values.email.trim().toLowerCase() : '';
+	const name = typeof values.name === 'string' ? values.name.trim() : '';
+	const role = values.role;
+	const password = values.password;
+	const isLead = actor.role === 'Lead Developer' && !actor.is_admin_staff;
+	if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254
+		|| !name || name.length > 100
+		|| typeof password !== 'string' || password.length < 14 || password.length > 128
+		|| !isOrganizationRole(role)
+		|| (role === 'Lead Developer' && !actor.is_admin_staff)
+		|| (values.is_admin_staff !== undefined && typeof values.is_admin_staff !== 'boolean')
+		|| (values.is_admin_staff === true && !actor.is_admin_staff)) {
+		return jsonResponse({ message: 'Check the email, name, role permissions, and password (14–128 characters).' }, 400);
+	}
+	const salt = crypto.getRandomValues(new Uint8Array(16));
+	try {
+		const createdAt = new Date().toISOString();
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO organization_members (id, email, name, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash, is_active, created_at, updated_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?)',
+		).bind(
+			crypto.randomUUID(),
+			email,
+			name,
+			role,
+			'A member of the Kyouroga organization.',
+			'[]',
+			'',
+			values.is_admin_staff === true ? '1' : '0',
+			bytesToHex(salt),
+			await hashPassword(password, salt),
+			createdAt,
+			createdAt,
+			createdAt,
+		).run();
+		return jsonResponse({ message: 'Member account created.' }, 201);
+	} catch (error) {
+		if (error instanceof Error && /unique constraint/i.test(error.message)) {
+			return jsonResponse({ message: 'An account already exists for that email address.' }, 409);
+		}
+		console.error('Could not create an organization member account.', error);
+		return jsonResponse({ message: 'The member account could not be created right now.' }, 503);
+	}
+}
+
+async function removeManagedOrganizationMember(
+	request: Request,
+	env: WorkerEnvironment,
+	targetId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The member could not be removed.' }, 403);
+	}
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!canManageOrganization(actor) || actor.id === targetId) {
+		return jsonResponse({ message: 'You do not have permission to remove this member.' }, 403);
+	}
+	try {
+		const target = await env.IDEAS_DB.prepare(
+			'SELECT id, role FROM organization_members WHERE id = ? AND is_active = 1',
+		).bind(targetId).first<{ id: string; role: string }>();
+		if (!target) {
+			return jsonResponse({ message: 'That organization member could not be found.' }, 404);
+		}
+		if (target.role === 'Lead Developer' && !actor.is_admin_staff) {
+			return jsonResponse({ message: 'Only Admin Staff can remove a Lead Developer.' }, 403);
+		}
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET is_active = 0, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(new Date().toISOString(), targetId),
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_sessions WHERE member_id = ?',
+			).bind(targetId),
+		]);
+		return jsonResponse({ message: 'Member removed from the organization.' }, 200);
+	} catch (error) {
+		console.error('Could not remove an organization member.', error);
+		return jsonResponse({ message: 'The member could not be removed right now.' }, 503);
+	}
+}
+
+async function updateManagedOrganizationMember(
+	request: Request,
+	env: WorkerEnvironment,
+	targetId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The member profile could not be updated.' }, 403);
+	}
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!canManageOrganization(actor)) {
+		return jsonResponse({ message: 'You do not have permission to manage organization members.' }, 403);
+	}
+	const input = await readJsonBody(request, 9000);
+	if (typeof input !== 'object' || input === null) {
+		return jsonResponse({ message: 'Check the member profile details and try again.' }, 400);
+	}
+	const values = input as Record<string, unknown>;
+	const name = typeof values.name === 'string' ? values.name.trim() : '';
+	const bio = typeof values.bio === 'string' ? values.bio.trim() : '';
+	const publicNote = typeof values.public_note === 'string' ? values.public_note.trim() : '';
+	const profileLinks = normalizeProfileLinks(values.profile_links);
+	if (!name || name.length > 100 || !bio || bio.length > 800 || publicNote.length > 60 || !profileLinks) {
+		return jsonResponse({ message: 'Check the required fields, character limits, and up to four valid profile links.' }, 400);
+	}
+	const isLead = actor.role === 'Lead Developer' && !actor.is_admin_staff;
+	let role: OrganizationRole | undefined;
+	if (isLead) {
+		if (!isOrganizationRole(values.role)
+			|| values.role === 'Lead Developer'
+			|| values.is_admin_staff === true
+			|| typeof values.is_public !== 'boolean') {
+			return jsonResponse({ message: 'Choose a valid role and visibility setting.' }, 400);
+		}
+		role = values.role;
+		if (actor.id === targetId && role !== actor.role) {
+			return jsonResponse({ message: 'You cannot change your own Lead Developer role.' }, 400);
+		}
+	} else if (actor.is_admin_staff) {
+		if (!isOrganizationRole(values.role)
+			|| typeof values.is_admin_staff !== 'boolean'
+			|| typeof values.is_public !== 'boolean') {
+			return jsonResponse({ message: 'Choose a valid role and visibility setting.' }, 400);
+		}
+		role = values.role;
+	} else if (typeof values.is_public !== 'boolean') {
+		return jsonResponse({ message: 'Choose a valid public profile visibility setting.' }, 400);
+	}
+	try {
+		const target = await env.IDEAS_DB.prepare(
+			'SELECT id, role FROM organization_members WHERE id = ? AND is_active = 1',
+		).bind(targetId).first<{ id: string; role: string }>();
+		if (!target) {
+			return jsonResponse({ message: 'That organization member could not be found.' }, 404);
+		}
+		if (target.id === actor.id) {
+			return jsonResponse({ message: 'You cannot manage your own account from this page.' }, 403);
+		}
+		if (target.role === 'Lead Developer' && !actor.is_admin_staff && actor.id !== target.id) {
+			return jsonResponse({ message: 'Lead Developers can only be managed by Admin Staff.' }, 403);
+		}
+		if (isLead) {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET name = ?, role = ?, bio = ?, profile_links = ?, public_note = ?, is_public = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(
+				name,
+				role ?? actor.role,
+				bio,
+				JSON.stringify(profileLinks),
+				publicNote,
+				values.is_public ? '1' : '0',
+				new Date().toISOString(),
+				targetId,
+			).run();
+		} else if (actor.is_admin_staff) {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET name = ?, role = ?, bio = ?, profile_links = ?, public_note = ?, is_admin_staff = ?, is_public = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(
+				name,
+				role ?? actor.role,
+				bio,
+				JSON.stringify(profileLinks),
+				publicNote,
+				values.is_admin_staff ? '1' : '0',
+				values.is_public ? '1' : '0',
+				new Date().toISOString(),
+				targetId,
+			).run();
+		} else {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET name = ?, bio = ?, profile_links = ?, public_note = ?, is_public = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(
+				name,
+				bio,
+				JSON.stringify(profileLinks),
+				publicNote,
+				values.is_public ? '1' : '0',
+				new Date().toISOString(),
+				targetId,
+			).run();
+		}
+		return jsonResponse({ message: 'The member profile has been updated.' }, 200);
+	} catch (error) {
+		console.error('Could not update a managed organization member profile.', error);
+		return jsonResponse({ message: 'The member profile could not be updated right now.' }, 503);
+	}
+}
+
+async function getOrganizationAnnouncements(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			'SELECT a.id, a.title, a.body, a.created_at, author.name AS author_name, r.read_at FROM organization_announcement_recipients r JOIN organization_announcements a ON a.id = r.announcement_id JOIN organization_members author ON author.id = a.author_id WHERE r.member_id = ? ORDER BY a.created_at DESC',
+		).bind(member.id).all<{ id: string; title: string; body: string; created_at: string; author_name: string; read_at: string | null }>();
+		return jsonResponse({
+			announcements: result.results.map((announcement) => ({ ...announcement, is_read: announcement.read_at !== null })),
+		}, 200);
+	} catch (error) {
+		console.error('Could not load organization announcements.', error);
+		return jsonResponse({ message: 'Could not load organization emails right now.' }, 503);
+	}
+}
+
+async function markOrganizationAnnouncementRead(
+	request: Request,
+	env: WorkerEnvironment,
+	announcementId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The email could not be updated.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	try {
+		await env.IDEAS_DB.prepare(
+			'UPDATE organization_announcement_recipients SET read_at = ? WHERE announcement_id = ? AND member_id = ? AND read_at IS NULL',
+		).bind(new Date().toISOString(), announcementId, member.id).run();
+		return jsonResponse({ message: 'Email updated.' }, 200);
+	} catch (error) {
+		console.error('Could not mark an organization announcement as read.', error);
+		return jsonResponse({ message: 'The email could not be updated right now.' }, 503);
+	}
+}
+
+async function createOrganizationAnnouncement(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The email could not be sent.' }, 403);
+	}
+	const author = await requireOrganizationMember(request, env);
+	if (author instanceof Response) {
+		return author;
+	}
+	if (!canManageOrganization(author)) {
+		return jsonResponse({ message: 'You do not have permission to send organization emails.' }, 403);
+	}
+	const input = await readJsonBody(request, 22000);
+	if (typeof input !== 'object' || input === null) {
+		return jsonResponse({ message: 'Enter an email subject, message, and recipients.' }, 400);
+	}
+	const announcementInput = input as Record<string, unknown>;
+	const title = typeof announcementInput.title === 'string' ? announcementInput.title.trim() : '';
+	const body = typeof announcementInput.body === 'string' ? announcementInput.body.trim() : '';
+	const audience = announcementInput.audience;
+	const memberIds = announcementInput.member_ids;
+	if (!title || title.length > 120 || !body || body.length > 5000) {
+		return jsonResponse({ message: 'Titles must be 1–120 characters and messages 1–5,000 characters.' }, 400);
+	}
+	if (audience !== 'all' && audience !== 'selected') {
+		return jsonResponse({ message: 'Choose all members or specific recipients.' }, 400);
+	}
+	if (audience === 'selected'
+		&& (!Array.isArray(memberIds) || memberIds.length < 1 || memberIds.length > 100
+			|| memberIds.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
+			|| new Set(memberIds).size !== memberIds.length)) {
+		return jsonResponse({ message: 'Choose between one and 100 valid recipients.' }, 400);
+	}
+
+	const announcementId = crypto.randomUUID();
+	const createdAt = new Date().toISOString();
+	try {
+		if (audience === 'selected') {
+			const ids = memberIds as string[];
+			const recipients = await env.IDEAS_DB.prepare(
+				'SELECT m.id FROM organization_members m JOIN json_each(?) selected ON selected.value = m.id WHERE m.is_active = 1',
+			).bind(JSON.stringify(ids)).all<{ id: string }>();
+			if (recipients.results.length !== ids.length) {
+				return jsonResponse({ message: 'One or more selected recipients are unavailable.' }, 400);
+			}
+		}
+		const statements = [
+			env.IDEAS_DB.prepare(
+				'INSERT INTO organization_announcements (id, author_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)',
+			).bind(announcementId, author.id, title, body, createdAt),
+		];
+		if (audience === 'all') {
+			statements.push(env.IDEAS_DB.prepare(
+				'INSERT INTO organization_announcement_recipients (announcement_id, member_id) SELECT ?, id FROM organization_members WHERE is_active = 1',
+			).bind(announcementId));
+		} else {
+			const ids = memberIds as string[];
+			statements.push(env.IDEAS_DB.prepare(
+				'INSERT INTO organization_announcement_recipients (announcement_id, member_id) SELECT ?, id FROM organization_members WHERE id = ? AND is_active = 1 UNION SELECT ?, m.id FROM json_each(?) selected JOIN organization_members m ON m.id = selected.value WHERE m.is_active = 1',
+			).bind(announcementId, author.id, announcementId, JSON.stringify(ids)));
+		}
+		await env.IDEAS_DB.batch(statements);
+		return jsonResponse({ message: 'Email sent.', id: announcementId }, 201);
+	} catch (error) {
+		console.error('Could not send an organization announcement.', error);
+		return jsonResponse({ message: 'The email could not be sent right now.' }, 503);
+	}
+}
+
+async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	if (url.pathname === '/api/member/auth/login') {
+		return request.method === 'POST' ? loginOrganizationMember(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/logout') {
+		return request.method === 'POST' ? logoutOrganizationMember(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/password') {
+		return request.method === 'POST' ? changeOrganizationMemberPassword(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/security') {
+		return request.method === 'GET' ? getOrganizationMemberSecurity(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/security/sessions/revoke-others') {
+		return request.method === 'POST' ? revokeOtherOrganizationMemberSessions(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/security/sessions/revoke-all') {
+		return request.method === 'POST' ? revokeAllOrganizationMemberSessions(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/auth/session') {
+		return request.method === 'GET' ? refreshOrganizationMemberSession(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile') {
+		if (request.method === 'GET') {
+			return getOrganizationMemberProfile(request, env);
+		}
+		return request.method === 'PUT' ? updateOrganizationMemberProfile(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/management/members') {
+		if (request.method === 'GET') {
+			return getManagedOrganizationMembers(request, env);
+		}
+		return request.method === 'POST' ? createManagedOrganizationMember(request, env) : apiMethodNotAllowed();
+	}
+	const managedMemberRoute = url.pathname.match(/^\/api\/member\/management\/members\/([0-9a-f-]{36})$/i);
+	if (managedMemberRoute) {
+		if (request.method === 'DELETE') {
+			return removeManagedOrganizationMember(request, env, managedMemberRoute[1]);
+		}
+		return request.method === 'PUT'
+			? updateManagedOrganizationMember(request, env, managedMemberRoute[1])
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/announcements') {
+		if (request.method === 'GET') {
+			return getOrganizationAnnouncements(request, env);
+		}
+		return request.method === 'POST' ? createOrganizationAnnouncement(request, env) : apiMethodNotAllowed();
+	}
+	const announcementReadRoute = url.pathname.match(/^\/api\/member\/announcements\/([0-9a-f-]{36})\/read$/i);
+	if (announcementReadRoute) {
+		return request.method === 'POST'
+			? markOrganizationAnnouncementRead(request, env, announcementReadRoute[1])
+			: apiMethodNotAllowed();
+	}
+	const ideaReadRoute = url.pathname.match(/^\/api\/member\/ideas\/([0-9a-f-]{36})\/read$/i);
+	if (ideaReadRoute) {
+		return request.method === 'POST'
+			? markWorkspaceIdeaRead(request, env, ideaReadRoute[1])
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/ideas') {
+		return request.method === 'GET' ? getWorkspaceIdeas(request, env) : apiMethodNotAllowed();
+	}
+	const ideaRoute = url.pathname.match(/^\/api\/member\/ideas\/([0-9a-f-]{36})(?:\/replies)?$/i);
+	if (ideaRoute) {
+		return url.pathname.endsWith('/replies')
+			? request.method === 'POST'
+				? createIdeaReply(request, env, ideaRoute[1])
+				: apiMethodNotAllowed()
+			: request.method === 'GET'
+				? getWorkspaceIdeaConversation(request, env, ideaRoute[1])
+				: apiMethodNotAllowed();
+	}
+	return jsonResponse({ message: 'Not found.' }, 404);
+}
+
+function isIdeaSubmission(input: unknown): input is IdeaSubmission {
+	if (typeof input !== 'object' || input === null) {
+		return false;
+	}
+
+	const submission = input as Record<string, unknown>;
+	return typeof submission.name === 'string'
+		&& submission.name.trim().length > 0
+		&& submission.name.trim().length <= 100
+		&& typeof submission.email === 'string'
+		&& submission.email.length <= 254
+		&& /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(submission.email)
+		&& typeof submission.title === 'string'
+		&& submission.title.trim().length > 0
+		&& submission.title.trim().length <= 120
+		&& typeof submission.description === 'string'
+		&& submission.description.trim().length >= 10
+		&& submission.description.trim().length <= 5000;
+}
+
+function escapeHtml(text: string): string {
+	return text.replace(/[&<>"']/g, (character) => {
+		const entities: Record<string, string> = {
+			'&': '&amp;',
+			'<': '&lt;',
+			'>': '&gt;',
+			'"': '&quot;',
+			"'": '&#39;',
+		};
+		return entities[character];
+	});
+}
+
+async function saveLocalEmailPreview(
+	email: OutgoingEmail,
+	env: WorkerEnvironment,
+): Promise<EmailDelivery> {
+	try {
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO local_email_previews (id, recipient, subject, html, text, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+		).bind(
+			crypto.randomUUID(),
+			email.to,
+			email.subject,
+			email.html,
+			email.text,
+			new Date().toISOString(),
+		).run();
+		return 'preview';
+	} catch (error) {
+		console.error('Could not save an email to the local preview inbox.', error);
+		return 'failed';
+	}
+}
+
+async function sendConfirmationEmail(
+	submission: IdeaSubmission,
+	env: WorkerEnvironment,
+): Promise<EmailDelivery> {
+	const title = escapeHtml(submission.title.trim());
+	const name = escapeHtml(submission.name.trim());
+	const description = escapeHtml(submission.description.trim()).replace(/\r?\n/g, '<br>');
+	const greetingName = name || 'there';
+	const subject = 'Thanks for sharing your idea with Kyouroga';
+	const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Idea received</title></head>
+<body style="margin:0;padding:24px 12px;background:#eef2f6;color:#17283f;font-family:Arial,Helvetica,sans-serif;">
+<div style="max-width:680px;margin:0 auto;overflow:hidden;border:1px solid #dce3eb;border-radius:16px;background:#fff;">
+<div style="padding:24px 28px;background:#17283f;color:#fff;text-align:center;"><div style="font-size:22px;font-weight:700;letter-spacing:2px;">KYOUROGA</div><div style="margin-top:7px;color:#d3dce8;font-size:12px;letter-spacing:1px;">A NOTE FROM OUR TEAM</div></div>
+<div style="padding:32px 28px;"><div style="display:inline-block;border-radius:999px;padding:6px 11px;background:#e6f5eb;color:#216b3a;font-size:12px;font-weight:700;">Idea received</div>
+<h1 style="margin:18px 0 12px;color:#17283f;font-size:27px;line-height:1.25;">Thanks for sharing, ${greetingName}.</h1>
+<p style="margin:0;color:#52647a;font-size:16px;line-height:1.7;">Your idea, <strong style="color:#17283f;">${title}</strong>, has made it to us. Thanks for taking the time to write it up and send it our way.</p>
+<div style="height:1px;margin:24px 0;background:#dce3eb;"></div><h2 style="margin:0 0 9px;color:#17283f;font-size:17px;">What happens next?</h2>
+<p style="margin:0;color:#52647a;font-size:15px;line-height:1.7;">We’ll read through it and consider how it might fit with the projects we’re working on. We can’t promise every idea will become a project, but we appreciate hearing what you think would be useful.</p>
+<div style="margin-top:18px;border-radius:10px;padding:16px;background:#f1f5f9;"><div style="color:#60738a;font-size:11px;font-weight:700;letter-spacing:.7px;">YOUR IDEA</div>
+<div style="margin-top:7px;color:#17283f;font-size:15px;font-weight:700;">${title}</div><div style="margin-top:8px;color:#52647a;font-size:14px;line-height:1.65;">${description}</div>
+<div style="margin-top:12px;padding-top:11px;border-top:1px solid #dce3eb;color:#60738a;font-size:12px;">Received successfully</div></div>
+<p style="margin:14px 0 0;color:#17283f;font-size:15px;font-weight:700;">The Kyouroga team</p></div>
+<div style="padding:21px 20px;background:#f1f5f9;text-align:center;"><div style="color:#17283f;font-size:14px;font-weight:700;">Stay in touch</div>
+<div style="margin-top:12px;font-size:13px;"><a href="https://kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Website</a><a href="https://kyouroga.org/projects/" style="margin:0 8px;color:#315d9b;text-decoration:none;">Projects</a><a href="https://github.com/Kyouroga" style="margin:0 8px;color:#315d9b;text-decoration:none;">GitHub</a><a href="mailto:support@kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Contact</a></div>
+<div style="height:1px;margin:18px 0 13px;background:#d0dbe7;"></div><div style="color:#60738a;font-size:12px;line-height:1.6;">© 2026 Kyouroga<br>You received this message because you shared an idea with us.</div></div>
+</div></body></html>`;
+	const text = `Hi ${submission.name.trim()},
+
+Thanks for sharing, "${submission.title.trim()}". Your idea has made it to us, and we appreciate you taking the time to send it.
+
+What happens next?
+We’ll read through it and consider how it might fit with the projects we’re working on. We can’t promise every idea will become a project, but we appreciate hearing what you think would be useful.
+
+Your idea:
+${submission.description.trim()}
+
+The Kyouroga team
+
+https://kyouroga.org`;
+	if (env.LOCAL_EMAIL_PREVIEW === 'true') {
+		return saveLocalEmailPreview({ to: submission.email.trim(), subject, html, text }, env);
+	}
+	const response = await fetch('https://api.resend.com/emails', {
+		method: 'POST',
+		headers: {
+			'Authorization': `Bearer ${env.RESEND_API_KEY}`,
+			'Content-Type': 'application/json',
+		},
+		body: JSON.stringify({
+			from: env.IDEAS_FROM_EMAIL,
+			to: [submission.email.trim()],
+			subject: 'Thanks for sharing your idea with Kyouroga',
+			html: `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Idea received</title></head>
+  <body style="margin:0;padding:24px 12px;background:#eef2f6;color:#17283f;font-family:Arial,Helvetica,sans-serif;">
+    <div style="max-width:680px;margin:0 auto;overflow:hidden;border:1px solid #dce3eb;border-radius:16px;background:#ffffff;">
+      <div style="padding:24px 28px;background:#17283f;color:#ffffff;text-align:center;">
+        <div style="font-size:22px;font-weight:700;letter-spacing:2px;">KYOUROGA</div>
+        <div style="margin-top:7px;color:#d3dce8;font-size:12px;letter-spacing:1px;">A NOTE FROM OUR TEAM</div>
+      </div>
+      <div style="padding:32px 28px;">
+        <div style="display:inline-block;border-radius:999px;padding:6px 11px;background:#e6f5eb;color:#216b3a;font-size:12px;font-weight:700;">Idea received</div>
+        <h1 style="margin:18px 0 12px;color:#17283f;font-size:27px;line-height:1.25;">Thanks for sharing, ${greetingName}.</h1>
+        <p style="margin:0;color:#52647a;font-size:16px;line-height:1.7;">Your idea, <strong style="color:#17283f;">${title}</strong>, has made it to us. Thanks for taking the time to write it up and send it our way.</p>
+        <div style="height:1px;margin:24px 0;background:#dce3eb;"></div>
+        <h2 style="margin:0 0 9px;color:#17283f;font-size:17px;">What happens next?</h2>
+        <p style="margin:0;color:#52647a;font-size:15px;line-height:1.7;">We’ll read through it and consider how it might fit with the projects we’re working on. We can’t promise every idea will become a project, but we appreciate hearing what you think would be useful.</p>
+        <div style="margin-top:18px;border-radius:10px;padding:16px;background:#f1f5f9;">
+          <div style="color:#60738a;font-size:11px;font-weight:700;letter-spacing:.7px;">YOUR IDEA</div>
+          <div style="margin-top:7px;color:#17283f;font-size:15px;font-weight:700;">${title}</div>
+          <div style="margin-top:8px;color:#52647a;font-size:14px;line-height:1.65;">${description}</div>
+          <div style="margin-top:12px;padding-top:11px;border-top:1px solid #dce3eb;color:#60738a;font-size:12px;">Received successfully</div>
+        </div>
+        <p style="margin:14px 0 0;color:#17283f;font-size:15px;font-weight:700;">The Kyouroga team</p>
+      </div>
+      <div style="padding:21px 20px;background:#f1f5f9;text-align:center;">
+        <div style="color:#17283f;font-size:14px;font-weight:700;">Stay in touch</div>
+        <div style="margin-top:12px;font-size:13px;">
+          <a href="https://kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Website</a>
+          <a href="https://kyouroga.org/projects/" style="margin:0 8px;color:#315d9b;text-decoration:none;">Projects</a>
+          <a href="https://github.com/Kyouroga" style="margin:0 8px;color:#315d9b;text-decoration:none;">GitHub</a>
+          <a href="mailto:support@kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Contact</a>
+        </div>
+        <div style="height:1px;margin:18px 0 13px;background:#d0dbe7;"></div>
+        <div style="color:#60738a;font-size:12px;line-height:1.6;">© 2026 Kyouroga<br>You received this message because you shared an idea with us.</div>
+      </div>
+    </div>
+  </body>
+</html>`,
+			text: `Hi ${submission.name.trim()},
+
+Thanks for sharing, "${submission.title.trim()}". Your idea has made it to us, and we appreciate you taking the time to send it.
+
+What happens next?
+We’ll read through it and consider how it might fit with the projects we’re working on. We can’t promise every idea will become a project, but we appreciate hearing what you think would be useful.
+
+Your idea:
+${submission.description.trim()}
+
+The Kyouroga team
+
+https://kyouroga.org`,
+		}),
+	});
+
+	if (!response.ok) {
+		const providerMessage = await response.text();
+		console.error('Resend failed to send an idea confirmation.', response.status, providerMessage);
+		return 'failed';
+	}
+	return 'sent';
+}
+
+async function submitIdea(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+		return jsonResponse({ message: 'Please submit the idea using the form.' }, 415);
+	}
+
+	let rawBody: string;
+	try {
+		rawBody = await request.text();
+	} catch (error) {
+		console.error('Could not read an idea submission request.', error);
+		return jsonResponse({ message: 'The submission could not be read. Please check the form and try again.' }, 400);
+	}
+
+	if (new TextEncoder().encode(rawBody).length > 7000) {
+		return jsonResponse({ message: 'Your submission is too large.' }, 413);
+	}
+
+	let body: unknown;
+	try {
+		body = JSON.parse(rawBody);
+	} catch (error) {
+		console.error('Could not parse an idea submission request.', error);
+		return jsonResponse({ message: 'The submission could not be read. Please check the form and try again.' }, 400);
+	}
+
+	if (!isIdeaSubmission(body)) {
+		return jsonResponse({ message: 'Please check the required fields and try again.' }, 400);
+	}
+
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The submission could not be accepted.' }, 403);
+	}
+
+	const clientIp = request.headers.get('CF-Connecting-IP');
+	if (!clientIp) {
+		console.error('Cloudflare did not provide a client IP for idea-submission rate limiting.');
+		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
+	}
+
+	let rateLimit: { success: boolean };
+	try {
+		rateLimit = await env.IDEA_SUBMISSION_LIMITER.limit({ key: clientIp });
+	} catch (error) {
+		console.error('The idea-submission rate limiter failed.', error);
+		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
+	}
+	if (!rateLimit.success) {
+		return jsonResponse({ message: 'You’ve sent several ideas recently. Please try again later.' }, 429);
+	}
+
+	if (env.LOCAL_EMAIL_PREVIEW !== 'true' && (!env.RESEND_API_KEY || !env.IDEAS_FROM_EMAIL)) {
+		console.error('Idea submission email settings are missing.');
+		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
+	}
+
+	const submission: IdeaSubmission = {
+		name: body.name.trim(),
+		email: body.email.trim(),
+		title: body.title.trim(),
+		description: body.description.trim(),
+	};
+	const id = crypto.randomUUID();
+	const createdAt = new Date().toISOString();
+
+	try {
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO ideas (id, name, email, title, description, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+		).bind(id, submission.name, submission.email, submission.title, submission.description, createdAt).run();
+	} catch (error) {
+		console.error('Could not save an idea submission to D1.', error);
+		return jsonResponse({ message: 'We could not save your idea. Please try again later.' }, 503);
+	}
+
+	let emailDelivery: EmailDelivery;
+	try {
+		emailDelivery = await sendConfirmationEmail(submission, env);
+		if (emailDelivery === 'failed') {
+			return jsonResponse({
+				message: 'Your idea was saved, but we could not send the confirmation email. Please contact support@kyouroga.org if you need help.',
+				emailSent: false,
+			}, 201);
+		}
+	} catch (error) {
+		console.error('An error occurred while sending an idea confirmation.', error);
+		return jsonResponse({
+			message: 'Your idea was saved, but we could not send the confirmation email. Please contact support@kyouroga.org if you need help.',
+			emailSent: false,
+		}, 201);
+	}
+
+	return jsonResponse({
+		message: emailDelivery === 'preview'
+			? 'Your idea was saved. The confirmation email is available in the local email preview.'
+			: 'Your idea was submitted successfully. A confirmation email is on its way.',
+		emailSent: emailDelivery === 'sent',
+		emailPreview: emailDelivery === 'preview',
+	}, 201);
+}
+
+function isIdeaReply(input: unknown): input is { body: string } {
+	if (typeof input !== 'object' || input === null) {
+		return false;
+	}
+	const reply = input as Record<string, unknown>;
+	return typeof reply.body === 'string'
+		&& reply.body.trim().length > 0
+		&& reply.body.trim().length <= 5000;
+}
+
+async function sendIdeaReplyEmail(
+	idea: WorkspaceIdeaRecord,
+	member: OrganizationMemberAccount,
+	body: string,
+	env: WorkerEnvironment,
+): Promise<EmailDelivery> {
+	const title = escapeHtml(idea.title);
+	const name = escapeHtml(idea.name);
+	const memberName = escapeHtml(member.name);
+	const replyBody = escapeHtml(body).replace(/\r?\n/g, '<br>');
+	const emailSubject = `Re: ${idea.title.replace(/[\r\n]+/g, ' ').trim()}`;
+	const outgoingEmail: OutgoingEmail = {
+		to: idea.email,
+		replyTo: env.IDEA_REPLY_TO,
+		subject: emailSubject,
+		html: `<p>Hi ${name},</p><p>${replyBody}</p><p>— ${memberName}<br>Kyouroga</p><hr><p style="color:#68778b;font-size:13px;">About your idea: <strong>${title}</strong></p>`,
+		text: `Hi ${idea.name},\n\n${body}\n\n— ${member.name}\nKyouroga\n\nAbout your idea: ${idea.title}`,
+	};
+	if (env.LOCAL_EMAIL_PREVIEW === 'true') {
+		return saveLocalEmailPreview(outgoingEmail, env);
+	}
+	const response = await fetch('https://api.resend.com/emails', {
+		method: 'POST',
+		headers: {
+			'Authorization': `******`,
+			'Content-Type': 'application/json',
+		},
+		body: JSON.stringify({
+			from: env.IDEAS_FROM_EMAIL,
+			reply_to: env.IDEA_REPLY_TO,
+			to: [outgoingEmail.to],
+			subject: outgoingEmail.subject,
+			html: outgoingEmail.html,
+			text: outgoingEmail.text,
+		}),
+	});
+
+	if (!response.ok) {
+		console.error('Resend failed to send an organization member reply.', response.status);
+		return 'failed';
+	}
+	return 'sent';
+}
+
+async function getWorkspaceIdeas(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!canAccessIdeas(member)) {
+		return jsonResponse({ message: 'Contributors do not have access to idea submissions.' }, 403);
+	}
+	try {
+		const queryResult = await env.IDEAS_DB.prepare(
+			'SELECT i.id, i.name, i.email, i.title, i.description, i.created_at, (r.idea_id IS NOT NULL) AS is_read FROM ideas i LEFT JOIN organization_member_idea_reads r ON r.idea_id = i.id AND r.member_id = ? ORDER BY i.created_at DESC',
+		).bind(member.id).all<WorkspaceIdeaRecord>();
+		return jsonResponse({
+			ideas: queryResult.results.map((idea) => ({ ...idea, is_read: Boolean(idea.is_read) })),
+		}, 200);
+	} catch (error) {
+		console.error('Could not load ideas for the organization workspace.', error);
+		return jsonResponse({ message: 'Could not load submissions right now.' }, 503);
+	}
+}
+
+async function markWorkspaceIdeaRead(request: Request, env: WorkerEnvironment, ideaId: string): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The idea could not be updated.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!canAccessIdeas(member)) {
+		return jsonResponse({ message: 'Contributors do not have access to idea submissions.' }, 403);
+	}
+	try {
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO organization_member_idea_reads (member_id, idea_id, read_at) SELECT ?, id, ? FROM ideas WHERE id = ? ON CONFLICT(member_id, idea_id) DO NOTHING',
+		).bind(member.id, new Date().toISOString(), ideaId).run();
+		return jsonResponse({ message: 'Idea marked as read.' }, 200);
+	} catch (error) {
+		console.error('Could not mark an organization idea as read.', error);
+		return jsonResponse({ message: 'The idea could not be updated right now.' }, 503);
+	}
+}
+
+async function getWorkspaceIdeaConversation(request: Request, env: WorkerEnvironment, ideaId: string): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!canAccessIdeas(member)) {
+		return jsonResponse({ message: 'Contributors do not have access to idea submissions.' }, 403);
+	}
+	try {
+		const idea = await env.IDEAS_DB.prepare(
+			'SELECT id, name, email, title, description, created_at FROM ideas WHERE id = ?',
+		).bind(ideaId).first<WorkspaceIdeaRecord>();
+		if (!idea) {
+			return jsonResponse({ message: 'That idea could not be found.' }, 404);
+		}
+		const replies = await env.IDEAS_DB.prepare(
+			'SELECT r.id, m.name AS developer_name, r.body, r.created_at, r.email_status FROM idea_replies r JOIN organization_members m ON m.id = r.member_id WHERE r.idea_id = ? ORDER BY r.created_at ASC',
+		).bind(ideaId).all<IdeaReplyRecord>();
+		return jsonResponse({ idea, replies: replies.results }, 200);
+	} catch (error) {
+		console.error('Could not load an idea conversation.', error);
+		return jsonResponse({ message: 'Could not load this idea right now.' }, 503);
+	}
+}
+
+async function createIdeaReply(
+	request: Request,
+	env: WorkerEnvironment,
+	ideaId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The reply could not be accepted.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!canAccessIdeas(member)) {
+		return jsonResponse({ message: 'Contributors cannot reply to idea submissions.' }, 403);
+	}
+	let allowed: boolean;
+	try {
+		allowed = await checkRateLimit(env.MEMBER_REPLY_LIMITER, member.id);
+	} catch {
+		return jsonResponse({ message: 'Replies are temporarily unavailable.' }, 503);
+	}
+	if (!allowed) {
+		return jsonResponse({ message: 'You have sent several replies recently. Please wait a minute and try again.' }, 429);
+	}
+	if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+		return jsonResponse({ message: 'Please enter a reply and try again.' }, 415);
+	}
+	const replyRequest = await readJsonBody(request, 7000);
+	if (!isIdeaReply(replyRequest)) {
+		return jsonResponse({ message: 'Replies must be between 1 and 5,000 characters.' }, 400);
+	}
+	if (env.LOCAL_EMAIL_PREVIEW !== 'true' && (!env.RESEND_API_KEY || !env.IDEAS_FROM_EMAIL || !env.IDEA_REPLY_TO)) {
+		console.error('Idea reply email settings are missing.');
+		return jsonResponse({ message: 'Reply email is not configured yet.' }, 503);
+	}
+
+	let idea: WorkspaceIdeaRecord | null;
+	try {
+		idea = await env.IDEAS_DB.prepare(
+			'SELECT id, name, email, title, description, created_at FROM ideas WHERE id = ?',
+		).bind(ideaId).first<WorkspaceIdeaRecord>();
+	} catch (error) {
+		console.error('Could not find the idea for a member reply.', error);
+		return jsonResponse({ message: 'Could not load this idea right now.' }, 503);
+	}
+	if (!idea) {
+		return jsonResponse({ message: 'That idea could not be found.' }, 404);
+	}
+
+	const replyId = crypto.randomUUID();
+	const createdAt = new Date().toISOString();
+	const replyBody = replyRequest.body.trim();
+	try {
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO idea_replies (id, idea_id, member_id, body, created_at, email_status) VALUES (?, ?, ?, ?, ?, ?)',
+		).bind(replyId, ideaId, member.id, replyBody, createdAt, 'pending').run();
+	} catch (error) {
+		console.error('Could not save an organization member reply.', error);
+		return jsonResponse({ message: 'Could not save this reply. Please try again.' }, 503);
+	}
+
+	let emailDelivery: EmailDelivery = 'failed';
+	try {
+		emailDelivery = await sendIdeaReplyEmail(idea, member, replyBody, env);
+	} catch (error) {
+		console.error('An error occurred while sending an organization member reply.', error);
+	}
+	try {
+		await env.IDEAS_DB.prepare(
+			'UPDATE idea_replies SET email_status = ? WHERE id = ?',
+		).bind(emailDelivery, replyId).run();
+	} catch (error) {
+		console.error('Could not update idea reply delivery status.', error);
+		return jsonResponse({
+			message: 'The reply was saved, but its email delivery status could not be confirmed. Check the conversation before sending it again.',
+			emailSent: false,
+		}, 503);
+	}
+
+	return jsonResponse({
+		message: emailDelivery === 'sent'
+			? 'Reply sent.'
+			: emailDelivery === 'preview'
+				? 'Reply saved to the local email preview. No email was delivered.'
+			: 'The reply was saved, but its email could not be sent. Please check the email settings and try again.',
+		emailSent: emailDelivery === 'sent',
+		emailPreview: emailDelivery === 'preview',
+	}, 201);
+}
+
+async function localEmailPreviewPage(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const hostname = new URL(request.url).hostname;
+	const localHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+	if (env.LOCAL_EMAIL_PREVIEW !== 'true' || !localHost) {
+		return jsonResponse({ message: 'Not found.' }, 404);
+	}
+	if (request.method !== 'GET') {
+		return apiMethodNotAllowed();
+	}
+
+	try {
+		const previewQuery = await env.IDEAS_DB.prepare(
+			'SELECT id, recipient, subject, html, created_at FROM local_email_previews ORDER BY created_at DESC LIMIT 50',
+		).all<{ id: string; recipient: string; subject: string; html: string; created_at: string }>();
+		const previews = previewQuery.results.map((email) => `
+			<section class="email-preview">
+				<header><div><h2>${escapeHtml(email.subject)}</h2><p>To: ${escapeHtml(email.recipient)}</p></div><time>${escapeHtml(email.created_at)}</time></header>
+				<div class="preview-variants">
+					<div class="preview-desktop"><h3>Desktop preview</h3><iframe title="Desktop email preview" sandbox="" srcdoc="${escapeHtml(email.html)}"></iframe></div>
+					<div class="preview-mobile"><h3>Mobile preview</h3><iframe title="Mobile email preview" sandbox="" srcdoc="${escapeHtml(email.html)}"></iframe></div>
+				</div>
+			</section>
+		`).join('');
+		const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local email previews</title><style>
+			*{box-sizing:border-box}body{margin:0;padding:32px;background:#eef2f6;color:#17283f;font:15px Arial,Helvetica,sans-serif}.page{max-width:1280px;margin:0 auto}h1{margin:0;font-size:28px}.intro{margin:10px 0 26px;color:#52647a;line-height:1.55}.email-preview{margin:0 0 28px;border:1px solid #dce3eb;border-radius:14px;padding:22px;background:#fff;box-shadow:0 8px 26px rgba(15,23,42,.06)}header{display:flex;justify-content:space-between;gap:16px;margin-bottom:18px}header h2{margin:0 0 7px;font-size:18px}header p,header time{margin:0;color:#52647a;font-size:13px}.preview-variants{display:grid;grid-template-columns:minmax(0,1fr) 410px;align-items:start;gap:20px}.preview-variants h3{margin:0 0 9px;font-size:13px;color:#52647a}.preview-desktop iframe{display:block;width:100%;height:760px;border:1px solid #dce3eb;border-radius:8px;background:#eef2f6}.preview-mobile iframe{display:block;width:390px;max-width:100%;height:760px;border:1px solid #dce3eb;border-radius:8px;background:#eef2f6}@media(max-width:800px){body{padding:18px}.preview-variants{grid-template-columns:1fr}.preview-desktop iframe{height:680px}.preview-mobile iframe{width:390px;height:740px}.email-preview{padding:16px}header{flex-direction:column}}
+		</style></head><body><main class="page"><h1>Local email previews</h1><p class="intro">These are saved locally for testing only. No emails have been delivered. ${previewQuery.results.length} preview${previewQuery.results.length === 1 ? '' : 's'} shown.</p>${previews || '<section class="email-preview">No emails yet. Submit an idea or send a reply to create a preview.</section>'}</main></body></html>`;
+		return new Response(page, {
+			headers: {
+				'Content-Type': 'text/html; charset=utf-8',
+				'Cache-Control': 'no-store',
+				'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+				'X-Content-Type-Options': 'nosniff',
+				'Referrer-Policy': 'no-referrer',
+			},
+		});
+	} catch (error) {
+		console.error('Could not load local email previews.', error);
+		return jsonResponse({ message: 'Could not load local email previews.' }, 503);
+	}
+}
+
+async function handleLegacyLeadApi(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	const memberUrl = new URL(url);
+	memberUrl.pathname = url.pathname.replace('/api/lead/', '/api/member/');
+	return handleOrganizationMemberApi(request, env, memberUrl);
+}
+
+export default {
+	async fetch(request: Request, env: WorkerEnvironment): Promise<Response> {
+		const url = new URL(request.url);
+		if (url.pathname === '/__local/email-previews') {
+			return localEmailPreviewPage(request, env);
+		}
+		if (url.pathname.startsWith('/api/lead/')) {
+			return handleLegacyLeadApi(request, env, url);
+		}
+		if (url.pathname === '/api/about/members') {
+			return request.method === 'GET' ? getPublicOrganizationMembers(env) : apiMethodNotAllowed();
+		}
+		if (url.pathname.startsWith('/api/member/')) {
+			return handleOrganizationMemberApi(request, env, url);
+		}
+		if (url.pathname === '/api/ideas') {
+			if (request.method !== 'POST') {
+				return jsonResponse({ message: 'Method not allowed.' }, 405);
+			}
+			return submitIdea(request, env);
+		}
+
+		return env.ASSETS.fetch(request);
+	},
+} satisfies WorkerHandler;

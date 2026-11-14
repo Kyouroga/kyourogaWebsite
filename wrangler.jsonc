@@ -2,7 +2,53 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "kyourogawebsite",
   "compatibility_date": "2026-08-28",
+  "main": "src/worker.ts",
   "assets": {
-    "directory": "./dist"
-  }
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/__local/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "IDEAS_DB",
+      "database_name": "kyouroga-idea-submissions",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "IDEA_SUBMISSION_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "MEMBER_LOGIN_LIMITER",
+      "namespace_id": "1005",
+      "simple": {
+        "limit": 8,
+        "period": 60
+      }
+    },
+    {
+      "name": "MEMBER_ACCOUNT_LOGIN_LIMITER",
+      "namespace_id": "1006",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    },
+    {
+      "name": "MEMBER_REPLY_LIMITER",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ]
 }

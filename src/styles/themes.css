@@ -1,14 +1,37 @@
 :root {
+	--font-body: 'DM Sans', sans-serif;
+	--font-brand: 'Montserrat', sans-serif;
+	--font-size-xs: .85rem;
+	--font-size-sm: .9rem;
+	--font-size-base: 1rem;
+	--font-size-lg: 1.05rem;
+	--font-size-xl: 1.2rem;
+	--font-size-2xl: 1.6rem;
+	--font-size-heading: clamp(1.2rem, 2vw, 1.65rem);
+	--font-size-heading-1: clamp(1.35rem, 2vw, 1.8rem);
+	--font-size-heading-2: clamp(1.3rem, 2.4vw, 1.7rem);
+	--font-size-heading-3: clamp(1.1rem, 1.4vw, 1.4rem);
+	--font-size-heading-4: clamp(1rem, 1.2vw, 1.2rem);
+	--font-size-display: clamp(1.6rem, 2.8vw, 2.2rem);
+	--font-size-decorative: clamp(8rem, 15vw, 13rem);
+	--font-size-lead: clamp(1rem, 1.4vw, 1.35rem);
+	--font-size-enlarged: 110%;
 	--page: #f7f8fa;
 	--surface: #f7f8fa;
 	--ink: #0d1a2c;
-	--muted: #68778b;
+	--muted: #5b6878;
 	--line: #dce3eb;
 	--accent: #254b78;
+	--accent-contrast: #fff;
 	--selline: #a5aeba;
 	--accent-strong: #173b68;
 	--accent-soft: #e7eef6;
-	--scrollbar-thumb: #b7c4d2;
+	--error: #b42318;
+	--hero-action-background: #fff;
+	--hero-action-foreground: var(--accent-strong);
+	--hero-action-hover-background: var(--accent-soft);
+	--hero-mark-background: #f7f9fc;
+	--scrollbar-thumb: #cdcccc;
 	--shadow: rgba(17, 45, 77, 0.12);
 	--hero: #0868d8;
 	--hero-dot: rgba(0, 32, 104, .18);
@@ -21,11 +44,17 @@
 	--ink: #f4f7fb;
 	--muted: #aab8c9;
 	--line: #263d56;
-	--accent: #6492c8;
+	--accent: #6b98ce;
+	--accent-contrast: #0b1726;
 	--selline: #6b8aa9;
 	--accent-strong: #b5cff0;
 	--accent-soft: #172d45;
-	--scrollbar-thumb: #48617a;
+	--error: #ff9a91;
+	--hero-action-background: var(--accent-strong);
+	--hero-action-foreground: var(--page);
+	--hero-action-hover-background: color-mix(in srgb, var(--accent-strong) 88%, var(--hero));
+	--hero-mark-background: var(--accent-strong);
+	--scrollbar-thumb: #7f7f7f;
 	--shadow: rgba(0, 0, 0, 0.24);
 	--hero: #123b70;
 	--hero-dot: rgba(126, 177, 235, .12);
@@ -41,4 +70,11 @@
 	--ink: #fff;
 	--muted: #d8e3ef;
 	--line: #8ca2ba;
+}
+
+@media (max-width: 900px) {
+	:root {
+		--font-size-heading-1: var(--font-size-2xl);
+		--font-size-heading-2: var(--font-size-2xl);
+	}
 }

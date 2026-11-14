@@ -1,0 +1,108 @@
+{
+  "planHash": "8cc6218ecf541affc2c4a192c2631b2d9b540bac0135865d82e90efb02b53248",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-11-08T11:16:01.9006395Z",
+  "retryCount": 1,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 25366,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "production-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E build\r\n\u003E tsc --noEmit \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v7.3.7 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u001B[32m\u2713\u001B[39m 17 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\n\u001B[2mdist/\u001B[22m\u001B[32mindex.html                                \u001B[39m\u001B[1m\u001B[2m  0.53 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip:  0.33 kB\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-v4compatibility-C9RhG_FT.woff2  \u001B[39m\u001B[1m\u001B[2m  4.80 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-v4compatibility-CCth-dXg.ttf    \u001B[39m\u001B[1m\u001B[2m 10.84 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-regular-400-BjRzuEpd.woff2      \u001B[39m\u001B[1m\u001B[2m 25.47 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-regular-400-DZaxPHgR.ttf        \u001B[39m\u001B[1m\u001B[2m 68.06 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-brands-400-D_cYUPeE.woff2       \u001B[39m\u001B[1m\u001B[2m118.68 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-solid-900-CTAAxXor.woff2        \u001B[39m\u001B[1m\u001B[2m158.22 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-brands-400-D1LuMI3I.ttf         \u001B[39m\u001B[1m\u001B[2m210.79 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[32massets/fa-solid-900-D0aA9rwL.ttf          \u001B[39m\u001B[1m\u001B[2m426.11 kB\u001B[22m\u001B[1m\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[35massets/index-R0IY_6-2.css                 \u001B[39m\u001B[1m\u001B[2m171.09 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip: 39.00 kB\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[36massets/index-fILfRSGV.js                  \u001B[39m\u001B[1m\u001B[2m 90.76 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip: 21.69 kB\u001B[22m\r\n\u001B[32m\u2713 built in 365ms\u001B[39m\r\n",
+        "durationMs": 2468
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E test\r\n\u003E vitest run\r\n\r\n\r\n RUN  v5.1.0 D:/kyourogaWebsite\r\n\r\n\r\n Test Files  1 passed (1)\r\n      Tests  2 passed (2)\r\n   Start at  19:15:55\r\n   Duration  228ms (import 46%, transform 42%, worker 7%, tests 4%)\r\n\r\n",
+        "durationMs": 1277,
+        "testResults": {
+          "testFramework": "vitest",
+          "runnerDetectedFrom": "package_json",
+          "testsTotal": 2,
+          "testsPassed": 2,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": false
+        }
+      },
+      {
+        "name": "home-route-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\r\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\r\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\r\n    \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#0b1726\u0022 /\u003E\r\n    \u003Clink rel=\u0022icon\u0022 type=\u0022image/svg\u002Bxml\u0022 href=\u0022/kyouroga-logo.svg\u0022 /\u003E\r\n    \u003Ctitle\u003EKyouroga\u003C/title\u003E\r\n  \u003C/head\u003E\r\n  \u003Cbody\u003E\r\n    \u003Cdiv id=\u0022app\u0022\u003E\u003C/div\u003E\r\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.ts\u0022\u003E\u003C/script\u003E\r\n  \u003C/body\u003E\r\n\u003C/html\u003E\n--- server output ---\n\r\n\u003E dev\r\n\u003E npm run dev:local\r\n\r\n\r\n\u003E dev:local\r\n\u003E wrangler d1 migrations apply kyouroga-idea-submissions --local \u0026\u0026 concurrently --kill-others --names worker,vite --prefix-colors blue,green \u0022npm:dev:worker\u0022 \u0022npm:dev:vite\u0022\r\n\r\n\r\n \u26C5\uFE0F wrangler 4.158.0\r\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\nResource location: local \r\n\r\nUse --remote if you want to access the remote instance.\r\n\r\n\u2705 No migrations to apply!\r\n[worker] \r\n[worker] \u003E dev:worker\r\n[worker] \u003E wrangler dev --local --var LOCAL_EMAIL_PREVIEW:true --port 8788\r\n[worker] \r\n[vite] \r\n[vite] \u003E dev:vite\r\n[vite] \u003E vite --host 0.0.0.0 --port 8787 --strictPort\r\n[vite] \r\n[vite] \r\n[vite]   \u001B[32m\u001B[1mVITE\u001B[22m v7.3.7\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m395\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n[vite] \r\n[vite]   \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://localhost:\u001B[1m8787\u001B[22m/\u001B[39m\r\n[vite]   \u001B[32m\u279C\u001B[39m  \u001B[1mNetwork\u001B[22m: \u001B[36mhttp://192.168.254.104:\u001B[1m8787\u001B[22m/\u001B[39m\r\n[worker] \r\n[worker]  \u26C5\uFE0F wrangler 4.158.0\r\n[worker] \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n[worker] Your Worker has access to the following bindings:\r\n[worker] Binding                                                           Resource                  Mode\r\n[worker] env.IDEAS_DB (kyouroga-idea-submissions)                          D1 Database               local\r\n[worker] env.IDEA_SUBMISSION_LIMITER (5 requests/60s)                      Rate Limit                local\r\n[worker] env.MEMBER_LOGIN_LIMITER (8 requests/60s)                         Rate Limit                local\r\n[worker] env.MEMBER_ACCOUNT_LOGIN_LIMITER (6 requests/60s)                 Rate Limit                local\r\n[worker] env.MEMBER_REPLY_LIMITER (30 requests/60s)                        Rate Limit                local\r\n[worker] env.ASSETS                                                        Assets                    local\r\n[worker] env.LOCAL_EMAIL_PREVIEW (\u0022(hidden)\u0022)                              Environment Variable      local\r\n[worker] \r\n[worker] \u2394 Starting local server...\r\n[worker] [wrangler:info] Ready on http://127.0.0.1:8788\r\n",
+        "durationMs": 6387
+      }
+    ],
+    "executions": [
+      {
+        "source": "setup[0]",
+        "resolvedExecutable": "D:\\Coding\\nodejs\\npm.CMD",
+        "args": [
+          "ci"
+        ],
+        "cwd": "D:\\kyourogaWebsite",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "production-build",
+        "resolvedExecutable": "D:\\Coding\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "build"
+        ],
+        "cwd": "D:\\kyourogaWebsite",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "D:\\Coding\\nodejs\\npm.CMD",
+        "args": [
+          "test"
+        ],
+        "cwd": "D:\\kyourogaWebsite",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "home-route-serves",
+        "resolvedExecutable": "D:\\Coding\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "dev"
+        ],
+        "cwd": "D:\\kyourogaWebsite",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      }
+    ]
+  }
+}

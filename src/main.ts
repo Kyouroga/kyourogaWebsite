@@ -1,24 +1,68 @@
 import './styles/base.css';
 import './styles/components.css';
 import './styles/themes.css';
+import { initializeAboutDirectory } from './pages/AboutDirectory';
+import { AboutPage } from './pages/AboutPage';
 import { FeaturedProjectsPage } from './pages/projects/FeaturedProjectsPage';
+import { IdeasPage } from './pages/projects/IdeasPage';
+import { initializeWorkspaceInbox } from './pages/WorkspaceInbox';
+import { OrganizationWorkspacePage } from './pages/OrganizationWorkspacePage';
+import { initializeOrganizationWorkspace } from './pages/OrganizationWorkspace';
+import { OpenSourcePage } from './pages/projects/OpenSourcePage';
 import { ProjectsPage } from './pages/projects/ProjectsPage';
+import { SimpleKissPage } from './pages/projects/opensource/SimpleKissPage';
+
+void Promise.all([
+	document.fonts.load('900 1em "Font Awesome 6 Free"'),
+	document.fonts.load('400 1em "Font Awesome 6 Free"'),
+]).catch((error: unknown) => {
+	console.error('Could not preload navigation icon fonts.', error);
+});
 
 const app = document.querySelector<HTMLDivElement>('#app');
 
 if (app) {
 	const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
 	const isProjectsPage = currentPath === '/projects';
+	const isAboutPage = currentPath === '/about';
+	const isIdeasPage = currentPath === '/projects/ideas';
+	const isOldWorkspaceRoute = currentPath === '/lead-developers' || currentPath === '/lead-developers/login';
+	const isWorkspaceRoute = isOldWorkspaceRoute || currentPath === '/workspace' || currentPath === '/workspace/login' || currentPath === '/workspace/inbox' || currentPath === '/workspace/settings' || currentPath === '/workspace/management' || currentPath === '/workspace/account';
+	if (isOldWorkspaceRoute) {
+		window.history.replaceState(null, '', '/workspace');
+	}
 	const isFeaturedProjectsPage = currentPath === '/projects/featured';
+	const isOpenSourcePage = currentPath === '/projects/open-source';
+	const isSimpleKissPage = currentPath === '/projects/open-source/simplekiss';
 	const isResourcesPage = currentPath === '/resource';
 	const projectsPage = new ProjectsPage();
+	const ideasPage = new IdeasPage();
+	const aboutPage = new AboutPage();
+	const organizationWorkspacePage = new OrganizationWorkspacePage();
 	const featuredProjectsPage = new FeaturedProjectsPage();
+	const openSourcePage = new OpenSourcePage();
+	const simpleKissPage = new SimpleKissPage();
 	const renderMainContent = () => {
 		if (isProjectsPage) {
 			return projectsPage.render();
 		}
+		if (isAboutPage) {
+			return aboutPage.render();
+		}
+		if (isIdeasPage) {
+			return ideasPage.render();
+		}
+		if (isWorkspaceRoute) {
+			return organizationWorkspacePage.render();
+		}
 		if (isFeaturedProjectsPage) {
 			return featuredProjectsPage.render();
+		}
+		if (isOpenSourcePage) {
+			return openSourcePage.render();
+		}
+		if (isSimpleKissPage) {
+			return simpleKissPage.render();
 		}
 		if (isResourcesPage) {
 			return '<div class="page-shell"><div class="page-intro"><p class="eyebrow">Resources</p><h1 class="page-title">Resources</h1></div></div>';
@@ -26,9 +70,90 @@ if (app) {
 		return `
 			<section class="hero" id="about">
 				<div class="hero-content">
-					<p class="eyebrow">Open-Collaboration Organization</p>
-					<h1 class="hero-message">An open-source organization focused on creating useful<br class="desktop-break" /> software, supporting developers, and fostering<br class="desktop-break" /> collaboration through open-source development.</h1>
+					<p class="eyebrow"><span class="hero-eyebrow-mark" aria-hidden="true"></span>Open-Collaboration Organization</p>
+					<h1 class="hero-message">An open-source organization focused on creating useful software, supporting developers, and fostering collaboration through open-source development.</h1>
+					<div class="hero-actions">
+						<a class="hero-about-link" href="/about">About Kyouroga <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+						<a class="hero-github-link" href="https://github.com/Kyouroga" target="_blank" rel="noreferrer"><i class="fa-brands fa-github" aria-hidden="true"></i> GitHub <i class="fa-solid fa-arrow-up-right-from-square hero-external-icon" aria-hidden="true"></i></a>
+					</div>
 				</div>
+				<div class="hero-visual" aria-hidden="true">
+					<div class="hero-mark-frame"><img src="/kyouroga-logo.svg" alt="" /></div>
+				</div>
+			</section>
+			<section class="home-highlights" aria-label="Kyouroga highlights">
+				<section class="home-principles" aria-labelledby="principles-title">
+					<div class="home-section-heading">
+						<h2 id="principles-title">What guides our work</h2>
+						<p>We make software people can use, learn from, and make their own. That starts with a few simple principles.</p>
+					</div>
+					<div class="principles-layout">
+						<div class="principles-grid" role="list" aria-label="Kyouroga principles">
+							<button class="principle-card is-active" type="button" role="listitem" aria-pressed="true" data-principle="practicality">
+								<i class="fa-solid fa-compass-drafting" aria-hidden="true"></i>
+								<strong>Practicality</strong>
+								<span>Start with a real need, then keep the solution focused.</span>
+							</button>
+							<button class="principle-card" type="button" role="listitem" aria-pressed="false" data-principle="openness">
+								<i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+								<strong>Openness</strong>
+								<span>Make it easy to see how our projects work and join in.</span>
+							</button>
+							<button class="principle-card" type="button" role="listitem" aria-pressed="false" data-principle="collaboration">
+								<i class="fa-solid fa-user-group" aria-hidden="true"></i>
+								<strong>Collaboration</strong>
+								<span>Welcome people who want to share ideas or lend a hand.</span>
+							</button>
+							<button class="principle-card" type="button" role="listitem" aria-pressed="false" data-principle="growth">
+								<i class="fa-solid fa-arrow-trend-up" aria-hidden="true"></i>
+								<strong>Growth</strong>
+								<span>Listen, learn as we go, and make each project better.</span>
+							</button>
+						</div>
+						<div class="principle-detail" aria-live="polite">
+							<span class="principle-detail-label">In practice</span>
+							<p data-principle-detail>We'd rather solve one real problem well than add features for their own sake.</p>
+						</div>
+					</div>
+				</section>
+
+				<article class="building-card">
+					<div class="building-card-overview">
+						<div class="building-card-header">
+							<div class="building-project-switcher" data-active-project="dont-copy" role="group" aria-label="Choose a building project">
+								<button class="building-project-option is-active" type="button" aria-pressed="true" data-building-project="dont-copy">Don't Copy!</button>
+								<button class="building-project-option" type="button" aria-pressed="false" data-building-project="frenreign">FrenReign</button>
+							</div>
+							<div>
+								<p class="building-card-kicker">On the workbench</p>
+								<h2 data-building-title></h2>
+							</div>
+							<span class="building-status"><i aria-hidden="true"></i> In Development</span>
+						</div>
+						<p class="building-card-description" data-building-description></p>
+						<div class="building-progress" data-building-progress aria-label="Development progress">
+							<div class="building-progress-label"><span>Development</span><strong data-building-percent></strong></div>
+							<div class="building-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-building-progress-fill></span></div>
+						</div>
+					</div>
+					<section class="building-approach" aria-labelledby="approach-title">
+						<div class="home-section-heading">
+							<h2 id="approach-title">How we build</h2>
+							<p>We start with something that could work better, then build and share a way to improve it.</p>
+						</div>
+						<ul class="approach-list">
+							<li class="approach-step">
+								<div><strong>Start with a real need</strong><p>Figure out who it's for and what would make a difference.</p></div>
+							</li>
+							<li class="approach-step">
+								<div><strong>Build and try it out</strong><p>Get the useful parts working, then see what needs fixing.</p></div>
+							</li>
+							<li class="approach-step">
+								<div><strong>Share what we've made</strong><p>Welcome feedback and contributions, and make changes that help.</p></div>
+							</li>
+						</ul>
+					</section>
+				</article>
 			</section>
 		`;
 	};
@@ -41,7 +166,7 @@ if (app) {
 		<header class="site-header">
 			<a class="organization" href="/" aria-label="Kyouroga home">
 				<img class="organization-mark" src="/kyouroga-logo.svg" alt="" />
-				<span class="organization-name">Kyouroga</span>
+				<span class="organization-name">KYOUROGA</span>
 			</a>
 			<button class="mobile-menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">
 				<span></span><span></span><span></span>
@@ -50,25 +175,20 @@ if (app) {
 				<div class="nav-menu-group">
 
 				<div class="nav-menu" data-nav="projects">
-					<button type="button" class="nav-menu-trigger" data-route="/projects/" aria-expanded="false">Projects <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+					<button type="button" class="nav-menu-trigger" aria-expanded="false">Projects <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
 					<div class="nav-menu-panel">
 						<div class="nav-menu-panel-inner">
 							<div class="nav-menu-column">
-								<a href="/projects/featured"><span class="nav-menu-copy"><strong>Featured projects</strong><small>Explore what we are building</small></span></a>
-								<a href="/projects/"><span class="nav-menu-copy"><strong>Open source</strong><small>Tools made for the community</small></span></a>
+								<a href="/projects/featured"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-star"></i></span><span class="nav-menu-copy"><strong>Featured projects</strong><small>Explore what we are building</small></span></a>
+								<a href="/projects/open-source"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-code-branch"></i></span><span class="nav-menu-copy"><strong>Open source</strong><small>Tools made for the community</small></span></a>
 							</div>
 							<div class="nav-menu-column">
-								<a href="/projects/"><span class="nav-menu-copy"><strong>Experiments</strong><small>Ideas in progress</small></span></a>
-								<a href="/projects/"><span class="nav-menu-copy"><strong>Contribute</strong><small>Build something with us</small></span></a>
+								<a href="/projects/"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-flask"></i></span><span class="nav-menu-copy"><strong>Experiments</strong><small>Ideas in progress</small></span></a>
+								<a href="/projects/ideas"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-regular fa-lightbulb"></i></span><span class="nav-menu-copy"><strong>Ideas</strong><small>Have an idea? Let us know.</small></span></a>
 							</div>
 						</div>
 					</div>
 				</div>
-
-
-
-
-
 
 				<!-- Resources navigation, including click and hover, is temporarily disabled until those pages are ready. -->
 				<div class="nav-menu" data-nav="resources">
@@ -76,12 +196,12 @@ if (app) {
 					<div class="nav-menu-panel">
 						<div class="nav-menu-panel-inner">
 							<div class="nav-menu-column">
-								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-copy"><strong>Documentation</strong><small>Learn how everything works</small></span></a>
-								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-copy"><strong>Guides</strong><small>Practical notes for developers</small></span></a>
+								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-regular fa-file-lines"></i></span><span class="nav-menu-copy"><strong>Documentation</strong><small>Learn how everything works</small></span></a>
+								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-book-open"></i></span><span class="nav-menu-copy"><strong>Guides</strong><small>Practical notes for developers</small></span></a>
 							</div>
 							<div class="nav-menu-column">
-								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-copy"><strong>Community</strong><small>Meet and collaborate with others</small></span></a>
-								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-copy"><strong>Updates</strong><small>News from the organization</small></span></a>
+								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-users"></i></span><span class="nav-menu-copy"><strong>Community</strong><small>Meet and collaborate with others</small></span></a>
+								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-bullhorn"></i></span><span class="nav-menu-copy"><strong>Updates</strong><small>News from the organization</small></span></a>
 							</div>
 						</div>
 					</div>
@@ -102,9 +222,9 @@ if (app) {
 					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/projects/">View all projects <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
 					<p class="mobile-nav-section-title">Projects</p>
 					<a class="mobile-nav-link" href="/projects/featured">Featured projects <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
-					<a class="mobile-nav-link" href="/projects/#open-source">Open source <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
+					<a class="mobile-nav-link" href="/projects/open-source">Open source <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/projects/#experiments">Experiments <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
-					<a class="mobile-nav-link" href="/projects/#contribute" style="border-bottom: none;">Contribute <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
+					<a class="mobile-nav-link" href="/projects/ideas" style="border-bottom: none;">Ideas <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 				</div>
 				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="resources" aria-hidden="true">
 					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/resource/" data-disabled-nav aria-disabled="true">View all resources <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
@@ -121,7 +241,7 @@ if (app) {
 			</div>
 		</aside>
 
-		<main class="${isProjectsPage || isResourcesPage ? 'simple-page' : 'home-page'}">
+		<main class="${isProjectsPage || isAboutPage || isIdeasPage || isWorkspaceRoute || isFeaturedProjectsPage || isOpenSourcePage || isSimpleKissPage || isResourcesPage ? 'project-page' : 'home-page'}">
 			${renderMainContent()}
 		</main>
 
@@ -132,8 +252,8 @@ if (app) {
 					<div class="site-footer-group">
 						<h2>Projects</h2>
 						<a href="/projects/featured">Featured Projects</a>
-						<a href="/projects/">Open-Source</a>
-						<a href="/projects/#contribute">Contribute</a>
+						<a href="/projects/open-source">Open-Source</a>
+						<a href="/projects/ideas">Ideas</a>
 					</div>
 					<div class="site-footer-group">
 						<h2>Resources</h2>
@@ -256,6 +376,17 @@ if (app) {
 		</div>
 	`;
 
+	if (isAboutPage) {
+		void initializeAboutDirectory(app);
+	}
+	if (isWorkspaceRoute) {
+		const workspaceInbox = initializeWorkspaceInbox(
+			app,
+			() => app.dispatchEvent(new Event('workspace-session-expired')),
+		);
+		initializeOrganizationWorkspace(app, workspaceInbox);
+	}
+
 	const privacyChoicesBackdrop = app.querySelector<HTMLElement>('.privacy-choices-cookie-modal-backdrop');
 	const privacyChoicesModal = app.querySelector<HTMLElement>('.privacy-choices-cookie-modal-overlay');
 	const privacyChoicesOpenButtons = app.querySelectorAll<HTMLButtonElement>('[data-open-privacy-choices]');
@@ -266,6 +397,41 @@ if (app) {
 	const preferenceCloseButton = app.querySelector<HTMLButtonElement>('[data-close-preferences]');
 	const preferenceChoiceButtons = Array.from(app.querySelectorAll<HTMLButtonElement>('[data-preference-choice]'));
 	const accessibilityChoiceButtons = Array.from(app.querySelectorAll<HTMLButtonElement>('[data-accessibility-choice]'));
+	const pageScrollLocks = new Set<string>();
+	let pageScrollY = 0;
+	const setPageScrollLock = (reason: string, isLocked: boolean) => {
+		if (isLocked) {
+			if (pageScrollLocks.has(reason)) return;
+			if (pageScrollLocks.size === 0) {
+				pageScrollY = window.scrollY;
+				document.documentElement.classList.add('menu-open');
+				document.body.classList.add('menu-open');
+				document.body.style.setProperty('--mobile-menu-scroll-y', `${-pageScrollY}px`);
+			}
+			pageScrollLocks.add(reason);
+			return;
+		}
+
+		if (!pageScrollLocks.has(reason)) return;
+		pageScrollLocks.delete(reason);
+		if (pageScrollLocks.size === 0) {
+			document.body.classList.remove('menu-open');
+			document.body.style.removeProperty('--mobile-menu-scroll-y');
+			window.scrollTo(0, pageScrollY);
+			document.documentElement.classList.remove('menu-open');
+		}
+	};
+	const buildingProjectButtons = Array.from(app.querySelectorAll<HTMLButtonElement>('[data-building-project]'));
+	const buildingProjectSwitcher = app.querySelector<HTMLElement>('.building-project-switcher');
+	const buildingTitle = app.querySelector<HTMLElement>('[data-building-title]');
+	const buildingDescription = app.querySelector<HTMLElement>('[data-building-description]');
+	const buildingProgress = app.querySelector<HTMLElement>('[data-building-progress]');
+	const buildingPercent = app.querySelector<HTMLElement>('[data-building-percent]');
+	const buildingProgressFill = app.querySelector<HTMLElement>('[data-building-progress-fill]');
+	const principleButtons = Array.from(app.querySelectorAll<HTMLButtonElement>('[data-principle]'));
+	const principleDetail = app.querySelector<HTMLElement>('[data-principle-detail]');
+	const ideasForm = app.querySelector<HTMLFormElement>('[data-ideas-form]');
+	const ideasStatus = app.querySelector<HTMLElement>('[data-ideas-status]');
 	const cookieToggles = Array.from(app.querySelectorAll<HTMLButtonElement>('.cookie-toggle'));
 	const cookieChoiceExpanders = Array.from(app.querySelectorAll<HTMLButtonElement>('.cookie-choice-expand'));
 	const saveCookieChoicesButton = app.querySelector<HTMLButtonElement>('.cookie-action.is-primary');
@@ -273,6 +439,127 @@ if (app) {
 	const privacyChoicesGrid = app.querySelector<HTMLElement>('.privacy-choices-cookie-modal-grid');
 	const cookieConsentName = 'kyouroga-cookie-consent';
 
+	ideasForm?.addEventListener('submit', async (event) => {
+		event.preventDefault();
+		if (!ideasForm.reportValidity()) {
+			return;
+		}
+
+		const submitButton = ideasForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+		const formData = new FormData(ideasForm);
+		const payload = Object.fromEntries(formData.entries());
+		if (ideasStatus) {
+			ideasStatus.textContent = 'Submitting your idea…';
+			ideasStatus.removeAttribute('data-error');
+		}
+		if (submitButton) {
+			submitButton.disabled = true;
+		}
+
+		try {
+			const response = await fetch('/api/ideas', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+			});
+			const submissionResponse = await response.json() as { message?: string };
+			if (!response.ok) {
+				throw new Error(submissionResponse.message || 'We could not submit your idea. Please try again.');
+			}
+
+			if (ideasStatus) {
+				ideasStatus.textContent = submissionResponse.message || 'Your idea was submitted successfully. A confirmation email is on its way.';
+			}
+			ideasForm.reset();
+		} catch (error) {
+			if (ideasStatus) {
+				ideasStatus.textContent = error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+				ideasStatus.setAttribute('data-error', 'true');
+			}
+		} finally {
+			if (submitButton) {
+				submitButton.disabled = false;
+			}
+		}
+	});
+
+	const buildingProjects: Record<string, { title: string; description: string; progress: number }> = {
+		'dont-copy': {
+			title: "Don't Copy!",
+			description: 'A learning site that encourages original thinking and helps people make their work their own.',
+			progress: 54,
+		},
+		frenreign: {
+			title: 'FrenReign Website',
+			description: 'A fair Minecraft survival server with steady progression and plenty to come back for.',
+			progress: 78,
+		},
+	};
+	const savedBuildingProject = localStorage.getItem('kyouroga-building-project');
+	const initialBuildingProject = savedBuildingProject && buildingProjects[savedBuildingProject] ? savedBuildingProject : 'dont-copy';
+
+	const selectBuildingProject = (projectKey: string) => {
+		const project = buildingProjects[projectKey];
+		if (!project || !buildingTitle || !buildingDescription || !buildingProgress || !buildingPercent || !buildingProgressFill) return;
+		buildingProjectButtons.forEach((button) => {
+			const isActive = button.dataset.buildingProject === projectKey;
+			button.classList.toggle('is-active', isActive);
+			button.setAttribute('aria-pressed', String(isActive));
+		});
+		buildingProjectSwitcher?.setAttribute('data-active-project', projectKey);
+		buildingTitle.textContent = project.title;
+		buildingDescription.textContent = project.description;
+		buildingPercent.textContent = `${project.progress}%`;
+		buildingProgress.setAttribute('aria-label', `Development progress: ${project.progress} percent`);
+		buildingProgressFill.style.width = `${project.progress}%`;
+		buildingProgressFill.parentElement?.setAttribute('aria-valuenow', String(project.progress));
+		localStorage.setItem('kyouroga-building-project', projectKey);
+	};
+
+	selectBuildingProject(initialBuildingProject);
+	buildingProjectButtons.forEach((button) => {
+		button.addEventListener('click', () => {
+			const projectKey = button.dataset.buildingProject;
+			if (projectKey) selectBuildingProject(projectKey);
+		});
+	});
+
+	const principleDetails: Record<string, string> = {
+		practicality: "We'd rather solve one real problem well than add features for their own sake.",
+		openness: 'Most of our projects use the MIT License, so you can use and adapt them for personal or commercial work with attribution.',
+		collaboration: 'Contributions and fresh perspectives are welcome. The work gets better when more people can help shape it.',
+		growth: "A first version doesn't have to be perfect. We test, listen, and keep improving.",
+	};
+	const savedPrinciple = localStorage.getItem('kyouroga-principle');
+	const initialPrinciple = savedPrinciple && principleDetails[savedPrinciple] ? savedPrinciple : 'practicality';
+	let principleSweepReversed = false;
+
+	const selectPrinciple = (selectedPrinciple: string, animate: boolean) => {
+		const selectedButton = principleButtons.find((button) => button.dataset.principle === selectedPrinciple);
+		if (!selectedButton || !principleDetail) return;
+		principleButtons.forEach((item) => {
+			const isActive = item === selectedButton;
+			item.classList.toggle('is-active', isActive);
+			item.setAttribute('aria-pressed', String(isActive));
+		});
+		principleDetail.textContent = principleDetails[selectedPrinciple];
+		localStorage.setItem('kyouroga-principle', selectedPrinciple);
+		if (animate) {
+			principleSweepReversed = !principleSweepReversed;
+			principleDetail.classList.toggle('is-reversed', principleSweepReversed);
+			void principleDetail.offsetWidth;
+			principleDetail.classList.add('is-changing');
+		}
+	};
+
+	selectPrinciple(initialPrinciple, true);
+
+	principleButtons.forEach((button) => {
+		button.addEventListener('click', () => {
+			const selectedPrinciple = button.dataset.principle;
+			if (selectedPrinciple) selectPrinciple(selectedPrinciple, true);
+		});
+	});
 	const containModalScroll = (modal: HTMLElement | null) => {
 		modal?.addEventListener('wheel', (event) => event.stopPropagation(), { capture: true });
 		modal?.addEventListener('touchmove', (event) => event.stopPropagation(), { capture: true, passive: true });
@@ -357,10 +644,20 @@ if (app) {
 
 	const getSystemTheme = () => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 
+	let themeChangeVersion = 0;
 	const setTheme = (nextTheme: 'light' | 'dark' | 'system') => {
+		const currentThemeChange = ++themeChangeVersion;
+		document.documentElement.classList.add('theme-changing');
 		const resolvedTheme = nextTheme === 'system' ? getSystemTheme() : nextTheme;
 		document.documentElement.dataset.theme = resolvedTheme;
 		localStorage.setItem('kyouroga-theme', nextTheme);
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				if (currentThemeChange === themeChangeVersion) {
+					document.documentElement.classList.remove('theme-changing');
+				}
+			});
+		});
 		if (preferenceOpenButton) {
 			preferenceOpenButton.textContent = 'Preferences';
 			preferenceOpenButton.setAttribute('aria-label', 'Open color and accessibility preferences');
@@ -372,6 +669,7 @@ if (app) {
 	setTheme(initialTheme);
 
 	const setPreferenceModalState = (isOpen: boolean) => {
+		if (preferenceModal) setPageScrollLock('preferences-modal', isOpen);
 		preferenceModal?.classList.toggle('is-open', isOpen);
 		preferenceBackdrop?.classList.toggle('is-visible', isOpen);
 		preferenceModal?.setAttribute('aria-hidden', String(!isOpen));
@@ -380,10 +678,14 @@ if (app) {
 	const setAccessibilityChoiceState = (choice: HTMLButtonElement, isOn: boolean) => {
 		const key = choice.dataset.accessibilityChoice;
 		if (!key) return;
-		choice.classList.toggle('is-on', isOn);
-		choice.setAttribute('aria-pressed', String(isOn));
-		const state = choice.querySelector<HTMLElement>('.accessibility-choice-state');
-		if (state) state.textContent = isOn ? 'On' : 'Off';
+		accessibilityChoiceButtons
+			.filter((button) => button.dataset.accessibilityChoice === key)
+			.forEach((button) => {
+				button.classList.toggle('is-on', isOn);
+				button.setAttribute('aria-pressed', String(isOn));
+				const state = button.querySelector<HTMLElement>('.accessibility-choice-state');
+				if (state) state.textContent = isOn ? 'On' : 'Off';
+			});
 		document.documentElement.classList.toggle(`accessibility-${key}`, isOn);
 		localStorage.setItem(`kyouroga-${key}`, String(isOn));
 	};
@@ -393,7 +695,9 @@ if (app) {
 			const selectedPreference = choice.dataset.preferenceChoice;
 			if (selectedPreference === 'light' || selectedPreference === 'dark' || selectedPreference === 'system') {
 				setTheme(selectedPreference);
-				preferenceChoiceButtons.forEach((button) => button.setAttribute('aria-pressed', String(button === choice)));
+				preferenceChoiceButtons.forEach((button) =>
+					button.setAttribute('aria-pressed', String(button.dataset.preferenceChoice === selectedPreference)),
+				);
 			}
 		});
 	});
@@ -411,6 +715,7 @@ if (app) {
 	preferenceBackdrop?.addEventListener('click', () => setPreferenceModalState(false));
 
 	const setPrivacyChoicesModalState = (isOpen: boolean) => {
+		if (privacyChoicesModal) setPageScrollLock('privacy-choices-modal', isOpen);
 		privacyChoicesModal?.classList.toggle('is-open', isOpen);
 		privacyChoicesBackdrop?.classList.toggle('is-visible', isOpen);
 		privacyChoicesModal?.setAttribute('aria-hidden', String(!isOpen));
@@ -445,25 +750,20 @@ if (app) {
 
 	app.querySelectorAll<HTMLButtonElement>('.nav-menu-trigger').forEach((trigger) => {
 		const menu = trigger.parentElement;
-		const isProjectsMenu = menu?.dataset.nav === 'projects';
 		const isResourcesMenu = menu?.dataset.nav === 'resources';
 
 		trigger.addEventListener('click', () => {
 			if (isResourcesMenu) {
 				return;
 			}
-			const route = trigger.dataset.route;
-			if (route && isProjectsMenu) {
-				closeDesktopNavMenus();
-				window.location.href = route;
-				return;
-			}
 			if (!menu) return;
-			const isOpen = menu.classList.toggle('is-open');
-			app.querySelectorAll('.nav-menu').forEach((otherMenu) => {
-				if (otherMenu !== menu) otherMenu.classList.remove('is-open');
-			});
-			trigger.setAttribute('aria-expanded', String(isOpen));
+			const isOpen = menu.classList.contains('is-open');
+			menu.classList.remove('is-dismissed');
+			closeDesktopNavMenus();
+			if (!isOpen) {
+				menu.classList.add('is-open');
+				trigger.setAttribute('aria-expanded', 'true');
+			}
 		});
 	});
 
@@ -474,6 +774,17 @@ if (app) {
 	});
 
 	const navGroup = app.querySelector<HTMLElement>('.nav-menu-group');
+	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape') {
+			closeDesktopNavMenus();
+			app.querySelectorAll('.nav-menu').forEach((menu) => menu.classList.add('is-dismissed'));
+		}
+	});
+	document.addEventListener('pointerdown', (event) => {
+		if (navGroup && event.target instanceof Node && !navGroup.contains(event.target)) {
+			closeDesktopNavMenus();
+		}
+	});
 	let hoverCloseTimer: number | undefined;
 	const cancelHoverClose = () => {
 		if (hoverCloseTimer !== undefined) window.clearTimeout(hoverCloseTimer);
@@ -482,7 +793,7 @@ if (app) {
 		app.querySelectorAll('.nav-menu').forEach((menu) => {
 			menu.classList.remove('is-hovered');
 			const trigger = menu.querySelector<HTMLButtonElement>('.nav-menu-trigger');
-			if (trigger) trigger.setAttribute('aria-expanded', 'false');
+			if (trigger && !menu.classList.contains('is-open')) trigger.setAttribute('aria-expanded', 'false');
 		});
 	};
 	const activateProjectHover = (menu: HTMLElement) => {
@@ -490,6 +801,7 @@ if (app) {
 		app.querySelectorAll('.nav-menu').forEach((otherMenu) => {
 			if (otherMenu !== menu) otherMenu.classList.remove('is-hovered');
 		});
+		menu.classList.remove('is-dismissed');
 		menu.classList.add('is-hovered');
 		const trigger = menu.querySelector<HTMLButtonElement>('.nav-menu-trigger');
 		if (trigger) trigger.setAttribute('aria-expanded', 'true');
@@ -530,9 +842,11 @@ if (app) {
 	const setMobileMenu = (isOpen: boolean) => {
 		if (isOpen) {
 			setMobileNavPanel(null);
-			window.scrollTo({ top: 0, behavior: 'smooth' });
+			setPageScrollLock('mobile-navigation', true);
 			if (mobileNavPanels) mobileNavPanels.scrollTop = 0;
 			if (mobileMenu) mobileMenu.scrollTop = 0;
+		} else {
+			setPageScrollLock('mobile-navigation', false);
 		}
 		mobileMenu?.classList.toggle('is-open', isOpen);
 		mobileMenuBackdrop?.classList.toggle('is-visible', isOpen);
@@ -540,7 +854,6 @@ if (app) {
 		mobileMenuToggle?.classList.toggle('is-open', isOpen);
 		mobileMenuToggle?.setAttribute('aria-expanded', String(isOpen));
 		mobileMenuToggle?.setAttribute('aria-label', isOpen ? 'Close navigation' : 'Open navigation');
-		document.body.classList.toggle('menu-open', isOpen);
 	};
 
 	const resetMobileNavState = () => {
@@ -565,14 +878,10 @@ if (app) {
 	};
 
 	const closeMobileMenu = () => {
-		mobileMenu?.classList.add('is-closing');
+		if (mobileNavResetTimer !== undefined) window.clearTimeout(mobileNavResetTimer);
+		mobileMenu?.classList.remove('is-closing');
 		resetMobileNavState();
 		setMobileMenu(false);
-		if (mobileNavResetTimer !== undefined) window.clearTimeout(mobileNavResetTimer);
-		mobileNavResetTimer = window.setTimeout(() => {
-			mobileMenu?.classList.remove('is-closing');
-			resetMobileNavState();
-		}, 360);
 	};
 
 	mobileMenuToggle?.addEventListener('click', () => {
@@ -586,10 +895,9 @@ if (app) {
 		const shouldOpen = !mobileMenu?.classList.contains('is-open');
 		if (shouldOpen) {
 			resetMobileNavState();
+			if (mobileNavPanels) mobileNavPanels.scrollTop = 0;
+			if (mobileMenu) mobileMenu.scrollTop = 0;
 		}
-		window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-		if (mobileNavPanels) mobileNavPanels.scrollTop = 0;
-		if (mobileMenu) mobileMenu.scrollTop = 0;
 		setMobileMenu(shouldOpen);
 	});
 	mobileMenuClose?.addEventListener('click', closeMobileMenu);

@@ -1,0 +1,452 @@
+import { describe, expect, it } from 'vitest';
+import worker from '../src/worker';
+
+const sessionToken = 'a'.repeat(64);
+const targetId = '12345678-1234-1234-1234-123456789012';
+
+function createEnvironment(
+	role: string,
+	isAdminStaff = false,
+	targetRole = 'Developer',
+	passwordCredentials?: { password_salt: string; password_hash: string },
+) {
+	const updates: Array<{ query: string; values: string[] }> = [];
+	const preparedStatements: Array<{ query: string; values: string[] }> = [];
+	let batchCalls = 0;
+	const memberRow = {
+		id: '87654321-4321-4321-4321-210987654321',
+		name: 'Current Member',
+		email: 'member@example.org',
+		role,
+		bio: 'Bio',
+		profile_links: '[]',
+		public_note: '',
+		is_admin_staff: isAdminStaff ? 1 : 0,
+		is_public: 1,
+	};
+	const environment = {
+		ASSETS: { fetch: async () => new Response() },
+		IDEAS_DB: {
+			prepare(query: string) {
+				const values: string[] = [];
+				preparedStatements.push({ query, values });
+				return {
+					bind(...boundValues: string[]) {
+						values.push(...boundValues);
+						return this;
+					},
+					async run() {
+						updates.push({ query, values });
+						return {};
+					},
+					async first<T>() {
+						if (query.includes('FROM organization_member_sessions')) {
+							return memberRow as T;
+						}
+						if (query.includes('SELECT id, role FROM organization_members WHERE id = ?')) {
+							return { id: values[0], role: values[0] === memberRow.id ? memberRow.role : targetRole } as T;
+						}
+						if (query.includes('SELECT password_salt, password_hash FROM organization_members')) {
+							return (passwordCredentials || null) as T;
+						}
+						return null;
+					},
+					async all<T>() {
+						if (query.includes('JOIN json_each(?) selected ON selected.value = m.id')) {
+							return { results: JSON.parse(values[0]) as T[] };
+						}
+						if (query.includes('LEFT JOIN organization_member_idea_reads')) {
+							return {
+								results: [{
+									id: targetId,
+									name: 'Idea submitter',
+									email: 'idea@example.org',
+									title: 'A project idea',
+									description: 'A detailed project idea for testing.',
+									created_at: '2026-11-14T05:00:00.000Z',
+									is_read: 0,
+								}] as T[],
+							};
+						}
+						if (query.includes('FROM organization_members WHERE is_active = 1 AND id != ?')) {
+							return {
+								results: [{
+									id: targetId,
+									email: 'lead@example.org',
+									name: 'Another Lead',
+									role: targetRole,
+									bio: 'Bio',
+									profile_links: '[]',
+									public_note: '',
+									is_admin_staff: 0,
+									is_public: 1,
+								}] as T[],
+							};
+						}
+						return { results: [] as T[] };
+					},
+				};
+			},
+			async batch() {
+				batchCalls += 1;
+				return [];
+			},
+		},
+		IDEA_SUBMISSION_LIMITER: { limit: async () => ({ success: true }) },
+		MEMBER_LOGIN_LIMITER: { limit: async () => ({ success: true }) },
+		MEMBER_ACCOUNT_LOGIN_LIMITER: { limit: async () => ({ success: true }) },
+		MEMBER_REPLY_LIMITER: { limit: async () => ({ success: true }) },
+		RESEND_API_KEY: '',
+		IDEAS_FROM_EMAIL: '',
+		IDEA_REPLY_TO: '',
+	};
+	return {
+		environment: environment satisfies Parameters<typeof worker.fetch>[1],
+		updates,
+		preparedStatements,
+		getBatchCalls: () => batchCalls,
+	};
+}
+
+function memberRequest(path: string, method = 'GET', body?: unknown): Request {
+	return new Request(`https://kyouroga.example${path}`, {
+		method,
+		headers: {
+			Cookie: `__Host-kyouroga_member_session=${sessionToken}`,
+			Origin: 'https://kyouroga.example',
+			...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+		},
+		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	});
+}
+
+async function hashPassword(password: string, saltHex: string): Promise<string> {
+	const salt = Uint8Array.from(saltHex.match(/.{2}/g) || [], (byte) => Number.parseInt(byte, 16));
+	const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+	const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 210_000 }, key, 256);
+	return Array.from(new Uint8Array(bits), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+describe('organization member permissions', () => {
+	it('refreshes authenticated member sessions for another day of activity', async () => {
+		const { environment, preparedStatements } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/auth/session'), environment);
+		const refreshStatement = preparedStatements.find((statement) =>
+			statement.query.includes('UPDATE organization_member_sessions SET expires_at = ?'),
+		);
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Set-Cookie')).toContain('Max-Age=86400');
+		expect(refreshStatement?.values).toHaveLength(4);
+	});
+
+	it('loads security settings without exposing stored session tokens', async () => {
+		const { environment } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/auth/security'), environment);
+		const result = await response.json() as { active_sessions: unknown[]; events: unknown[]; password_changed_at: string | null };
+		expect(response.status).toBe(200);
+		expect(result).toEqual({ password_changed_at: null, active_sessions: [], events: [] });
+	});
+
+	it('does not allow members to change their own name or role through profile updates', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			name: 'Changed Name',
+			role: 'Lead Developer',
+			bio: 'Updated bio',
+			profile_links: ['instagram.com/member'],
+			public_note: '',
+		}), environment);
+		const result = await response.json() as { profile: { name: string; role: string; profile_links: string[] } };
+		expect(response.status).toBe(200);
+		expect(result.profile.name).toBe('Current Member');
+		expect(result.profile.role).toBe('Developer');
+		expect(result.profile.profile_links).toEqual(['https://instagram.com/member']);
+		expect(updates[0].query).not.toContain('name =');
+		expect(updates[0].query).not.toContain('role =');
+	});
+
+	it('rejects profile public notes longer than 60 characters', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: 'a'.repeat(61),
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('denies member management to accounts without Lead Developer or Admin Staff access', async () => {
+		const { environment, updates } = createEnvironment('Collaborator');
+		const response = await worker.fetch(memberRequest('/api/member/management/members'), environment);
+		expect(response.status).toBe(403);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('shows other Lead Developers in the directory for Lead Developers', async () => {
+		const { environment, preparedStatements } = createEnvironment('Lead Developer', false, 'Lead Developer');
+		const response = await worker.fetch(memberRequest('/api/member/management/members'), environment);
+		const result = await response.json() as { members: Array<{ name: string; role: string }> };
+		const listingQuery = preparedStatements.find((statement) =>
+			statement.query.includes('FROM organization_members WHERE is_active = 1 AND id != ?'),
+		);
+
+		expect(response.status).toBe(200);
+		expect(result.members).toContainEqual(expect.objectContaining({ name: 'Another Lead', role: 'Lead Developer' }));
+		expect(listingQuery?.query).not.toContain('role !=');
+	});
+
+	it('allows Admin Staff to use all Lead Developer member-management permissions', async () => {
+		const { environment, updates } = createEnvironment('Contributor', true);
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Updated Contributor',
+			role: 'Developer',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_admin_staff: false,
+			is_public: true,
+		}), environment);
+		expect(response.status).toBe(200);
+		expect(updates[0].query).toContain('SET name = ?, role = ?');
+	});
+
+	it('allows a Lead Developer to update another member role and name', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Updated Developer',
+			role: 'Developer',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_admin_staff: false,
+			is_public: true,
+		}), environment);
+		expect(response.status).toBe(200);
+		expect(updates[0].query).toContain('SET name = ?, role = ?');
+	});
+
+	it('rejects managed member public notes longer than 60 characters', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Updated Developer',
+			role: 'Developer',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: 'a'.repeat(61),
+			is_public: true,
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('prevents Lead Developers from editing or removing Lead Developer accounts', async () => {
+		const { environment } = createEnvironment('Lead Developer', false, 'Lead Developer');
+		const updateResponse = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Another Lead',
+			role: 'Developer',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_admin_staff: false,
+			is_public: true,
+		}), environment);
+		const removeResponse = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'DELETE', {}), environment);
+		expect(updateResponse.status).toBe(403);
+		expect(removeResponse.status).toBe(403);
+	});
+
+	it('prevents managers from editing their own account through member management', async () => {
+		const { environment } = createEnvironment('Contributor', true);
+		const response = await worker.fetch(memberRequest('/api/member/management/members/87654321-4321-4321-4321-210987654321', 'PUT', {
+			name: 'Changed Manager Name',
+			role: 'Contributor',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_admin_staff: true,
+			is_public: true,
+		}), environment);
+		expect(response.status).toBe(403);
+	});
+
+	it('allows Admin Staff to create Lead Developer accounts', async () => {
+		const { environment, updates } = createEnvironment('Contributor', true);
+		const response = await worker.fetch(memberRequest('/api/member/management/members', 'POST', {
+			name: 'New Lead',
+			email: 'newlead@example.org',
+			role: 'Lead Developer',
+			password: 'a-secure-password-123',
+			is_admin_staff: false,
+		}), environment);
+		expect(response.status).toBe(201);
+		expect(updates[0].query).toContain('INSERT INTO organization_members');
+		expect(updates[0].values).toContain('Lead Developer');
+	});
+
+	it('does not allow a non-admin Lead Developer to grant Admin Staff access when creating a member', async () => {
+		const { environment, updates, getBatchCalls } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest('/api/member/management/members', 'POST', {
+			name: 'New Contributor',
+			email: 'newcontributor@example.org',
+			role: 'Contributor',
+			password: 'a-secure-password-123',
+			is_admin_staff: true,
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates).toHaveLength(0);
+		expect(getBatchCalls()).toBe(0);
+	});
+
+	it('does not allow a non-admin Lead Developer to grant Admin Staff access when editing a member', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Updated Contributor',
+			role: 'Contributor',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_admin_staff: true,
+			is_public: true,
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('preserves Admin Staff access when a non-admin Lead Developer edits a member', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'PUT', {
+			name: 'Updated Contributor',
+			role: 'Contributor',
+			bio: 'Updated bio',
+			profile_links: [],
+			public_note: '',
+			is_public: true,
+		}), environment);
+
+		expect(response.status).toBe(200);
+		expect(updates[0].query).not.toContain('is_admin_staff =');
+	});
+
+	it('allows Admin Staff to remove Lead Developer accounts', async () => {
+		const { environment, getBatchCalls } = createEnvironment('Contributor', true, 'Lead Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}`, 'DELETE', {}), environment);
+		expect(response.status).toBe(200);
+		expect(getBatchCalls()).toBe(1);
+	});
+
+	it('includes the sender in specific-recipient organization announcements', async () => {
+		const { environment, preparedStatements } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest('/api/member/announcements', 'POST', {
+			title: 'Organization update',
+			body: 'A message for selected members.',
+			audience: 'selected',
+			member_ids: [targetId],
+		}), environment);
+		const recipientInsert = preparedStatements.find((statement) => statement.query.includes(
+			'INSERT INTO organization_announcement_recipients',
+		));
+
+		expect(response.status).toBe(201);
+		expect(recipientInsert?.query).toContain('SELECT ?, id FROM organization_members WHERE id = ? AND is_active = 1');
+		expect(recipientInsert?.values[1]).toBe('87654321-4321-4321-4321-210987654321');
+	});
+
+	it('allows every member role to change its own password', async () => {
+		const salt = '00112233445566778899aabbccddeeff';
+		const passwordCredentials = {
+			password_salt: salt,
+			password_hash: await hashPassword('current-password-123', salt),
+		};
+		const { environment, getBatchCalls } = createEnvironment('Contributor', false, 'Developer', passwordCredentials);
+		const response = await worker.fetch(memberRequest('/api/member/auth/password', 'POST', {
+			current_password: 'current-password-123',
+			new_password: 'replacement-password-456',
+			confirm_password: 'replacement-password-456',
+		}), environment);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Set-Cookie')).toContain('__Host-kyouroga_member_session=');
+		expect(getBatchCalls()).toBe(1);
+	});
+
+	it('rejects password changes when confirmation does not match', async () => {
+		const salt = '00112233445566778899aabbccddeeff';
+		const passwordCredentials = {
+			password_salt: salt,
+			password_hash: await hashPassword('current-password-123', salt),
+		};
+		const { environment, getBatchCalls } = createEnvironment('Developer', false, 'Developer', passwordCredentials);
+		const response = await worker.fetch(memberRequest('/api/member/auth/password', 'POST', {
+			current_password: 'current-password-123',
+			new_password: 'replacement-password-456',
+			confirm_password: 'different-password-789',
+		}), environment);
+		expect(response.status).toBe(400);
+		expect(getBatchCalls()).toBe(0);
+	});
+
+	it('blocks Contributors from ideas, conversations, and replies', async () => {
+		const { environment, updates } = createEnvironment('Contributor');
+		const ideasResponse = await worker.fetch(memberRequest('/api/member/ideas'), environment);
+		const conversationResponse = await worker.fetch(memberRequest(`/api/member/ideas/${targetId}`), environment);
+		const replyResponse = await worker.fetch(memberRequest(`/api/member/ideas/${targetId}/replies`, 'POST', { body: 'Reply' }), environment);
+		expect(ideasResponse.status).toBe(403);
+		expect(conversationResponse.status).toBe(403);
+		expect(replyResponse.status).toBe(403);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('keeps idea access disabled for Contributors with Admin Staff permission', async () => {
+		const { environment } = createEnvironment('Contributor', true);
+		const response = await worker.fetch(memberRequest('/api/member/ideas'), environment);
+		expect(response.status).toBe(403);
+	});
+
+	it('allows Developers and Collaborators to view ideas', async () => {
+		for (const role of ['Developer', 'Collaborator']) {
+			const { environment } = createEnvironment(role);
+			const response = await worker.fetch(memberRequest('/api/member/ideas'), environment);
+			expect(response.status).toBe(200);
+		}
+	});
+
+	it('returns idea read state for the signed-in member', async () => {
+		const { environment, preparedStatements } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/ideas'), environment);
+		const result = await response.json() as { ideas: Array<{ id: string; is_read: boolean }> };
+		const readStateQuery = preparedStatements.find((statement) =>
+			statement.query.includes('LEFT JOIN organization_member_idea_reads'),
+		);
+
+		expect(response.status).toBe(200);
+		expect(result.ideas).toContainEqual(expect.objectContaining({ id: targetId, is_read: false }));
+		expect(readStateQuery?.values).toEqual(['87654321-4321-4321-4321-210987654321']);
+	});
+
+	it('marks an idea as read for the signed-in member', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest(`/api/member/ideas/${targetId}/read`, 'POST', {}), environment);
+		const result = await response.json() as { message: string };
+
+		expect(response.status).toBe(200);
+		expect(result.message).toBe('Idea marked as read.');
+		expect(updates).toHaveLength(1);
+		expect(updates[0].query).toContain('INSERT INTO organization_member_idea_reads');
+		expect(updates[0].query).toContain('ON CONFLICT(member_id, idea_id) DO NOTHING');
+		expect(updates[0].values[0]).toBe('87654321-4321-4321-4321-210987654321');
+		expect(updates[0].values[2]).toBe(targetId);
+	});
+
+	it('does not allow Contributors to mark ideas as read', async () => {
+		const { environment, updates } = createEnvironment('Contributor');
+		const response = await worker.fetch(memberRequest(`/api/member/ideas/${targetId}/read`, 'POST', {}), environment);
+
+		expect(response.status).toBe(403);
+		expect(updates).toHaveLength(0);
+	});
+});
