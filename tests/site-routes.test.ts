@@ -7,6 +7,7 @@ describe('site routes', () => {
 		expect(routes).toEqual({
 			home: '/',
 			about: '/about',
+			blog: '/blog',
 			contact: '/contact',
 		});
 	});

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import worker from '../src/worker';
 
 const sessionToken = 'a'.repeat(64);
@@ -9,9 +9,12 @@ function createEnvironment(
 	isAdminStaff = false,
 	targetRole = 'Developer',
 	passwordCredentials?: { password_salt: string; password_hash: string },
+	deletionRequest?: { member_id: string; status: string },
 ) {
 	const updates: Array<{ query: string; values: string[] }> = [];
 	const preparedStatements: Array<{ query: string; values: string[] }> = [];
+	const batchStatements: Array<{ query: string; values: string[] }> = [];
+	const avatarObjects = new Map<string, { bytes: ArrayBuffer; contentType: string }>();
 	let batchCalls = 0;
 	const memberRow = {
 		id: '87654321-4321-4321-4321-210987654321',
@@ -21,16 +24,36 @@ function createEnvironment(
 		bio: 'Bio',
 		profile_links: '[]',
 		public_note: '',
+		avatar_source: '',
+		avatar_key: '',
+		discord_user_id: '',
+		discord_avatar_hash: '',
 		is_admin_staff: isAdminStaff ? 1 : 0,
 		is_public: 1,
 	};
 	const environment = {
 		ASSETS: { fetch: async () => new Response() },
+		PROFILE_IMAGES: {
+			async get(key: string) {
+				const object = avatarObjects.get(key);
+				return object
+					? { body: new Response(object.bytes).body!, httpMetadata: { contentType: object.contentType }, etag: '"test-avatar"' }
+					: null;
+			},
+			async put(key: string, bytes: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }) {
+				avatarObjects.set(key, { bytes, contentType: options?.httpMetadata?.contentType || 'application/octet-stream' });
+			},
+			async delete(key: string) {
+				avatarObjects.delete(key);
+			},
+		},
 		IDEAS_DB: {
 			prepare(query: string) {
 				const values: string[] = [];
 				preparedStatements.push({ query, values });
 				return {
+					query,
+					values,
 					bind(...boundValues: string[]) {
 						values.push(...boundValues);
 						return this;
@@ -42,6 +65,12 @@ function createEnvironment(
 					async first<T>() {
 						if (query.includes('FROM organization_member_sessions')) {
 							return memberRow as T;
+						}
+						if (query.includes('DELETE FROM organization_member_oauth_states')) {
+							return { member_id: memberRow.id } as T;
+						}
+						if (query.includes('SELECT member_id, status FROM organization_member_deletion_requests WHERE id = ?')) {
+							return (deletionRequest || null) as T;
 						}
 						if (query.includes('SELECT id, role FROM organization_members WHERE id = ?')) {
 							return { id: values[0], role: values[0] === memberRow.id ? memberRow.role : targetRole } as T;
@@ -87,23 +116,34 @@ function createEnvironment(
 					},
 				};
 			},
-			async batch() {
+			async batch(statements: unknown[]) {
 				batchCalls += 1;
+				for (const statement of statements) {
+					if (typeof statement === 'object' && statement !== null
+						&& 'query' in statement && typeof statement.query === 'string'
+						&& 'values' in statement && Array.isArray(statement.values)) {
+						batchStatements.push({ query: statement.query, values: statement.values as string[] });
+					}
+				}
 				return [];
 			},
 		},
-		IDEA_SUBMISSION_LIMITER: { limit: async () => ({ success: true }) },
 		MEMBER_LOGIN_LIMITER: { limit: async () => ({ success: true }) },
 		MEMBER_ACCOUNT_LOGIN_LIMITER: { limit: async () => ({ success: true }) },
 		MEMBER_REPLY_LIMITER: { limit: async () => ({ success: true }) },
 		RESEND_API_KEY: '',
 		IDEAS_FROM_EMAIL: '',
 		IDEA_REPLY_TO: '',
+		DISCORD_CLIENT_ID: 'test-discord-client-id',
+		DISCORD_CLIENT_SECRET: 'test-discord-client-secret',
 	};
 	return {
 		environment: environment satisfies Parameters<typeof worker.fetch>[1],
 		updates,
 		preparedStatements,
+		batchStatements,
+		avatarObjects,
+		memberRow,
 		getBatchCalls: () => batchCalls,
 	};
 }
@@ -178,11 +218,274 @@ describe('organization member permissions', () => {
 		expect(updates).toHaveLength(0);
 	});
 
+	it('rejects profile bios longer than 250 characters', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: 'a'.repeat(251),
+			profile_links: [],
+			public_note: '',
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('normalizes profile bios to one line with single spaces', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: ' A little\n  about   me ',
+			profile_links: [],
+			public_note: '',
+		}), environment);
+		const result = await response.json() as { profile: { bio: string } };
+
+		expect(response.status).toBe(200);
+		expect(result.profile.bio).toBe('A little about me');
+		expect(updates[0].values[0]).toBe('A little about me');
+	});
+
+	it('stages validated profile pictures without changing the saved profile', async () => {
+		const { environment, avatarObjects, updates } = createEnvironment('Developer');
+		const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+		const response = await worker.fetch(new Request('https://kyouroga.example/api/member/profile/avatar/upload', {
+			method: 'PUT',
+			headers: {
+				Cookie: `__Host-kyouroga_member_session=${sessionToken}`,
+				Origin: 'https://kyouroga.example',
+				'Content-Type': 'image/png',
+			},
+			body: png,
+		}), environment);
+		const result = await response.json() as { avatar_upload_key: string };
+
+		expect(response.status).toBe(200);
+		expect(result.avatar_upload_key).toMatch(/^member-avatars\/87654321-4321-4321-4321-210987654321\/pending\/[0-9a-f-]{36}$/i);
+		expect(avatarObjects.has(result.avatar_upload_key)).toBe(true);
+		expect(updates).toHaveLength(0);
+
+		const saveResponse = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: 'Bio',
+			profile_links: [],
+			public_note: '',
+			avatar_source: 'upload',
+			avatar_upload_key: result.avatar_upload_key,
+		}), environment);
+		const profileUpdate = updates.find((update) => update.query.includes('SET bio = ?, profile_links = ?, public_note = ?, avatar_key = ?, avatar_source = ?'));
+		expect(saveResponse.status).toBe(200);
+		expect(profileUpdate?.values.slice(3, 5)).toEqual([result.avatar_upload_key, 'upload']);
+	});
+
+	it('rejects profile picture uploads that do not match an allowed image format', async () => {
+		const { environment, avatarObjects } = createEnvironment('Developer');
+		const response = await worker.fetch(new Request('https://kyouroga.example/api/member/profile/avatar/upload', {
+			method: 'PUT',
+			headers: {
+				Cookie: `__Host-kyouroga_member_session=${sessionToken}`,
+				Origin: 'https://kyouroga.example',
+				'Content-Type': 'image/png',
+			},
+			body: new TextEncoder().encode('<svg />'),
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(avatarObjects.size).toBe(0);
+	});
+
+	it('starts Discord OAuth with the identify scope and a one-time state', async () => {
+		const { environment, preparedStatements } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/profile/discord/connect', 'POST', {}), environment);
+		const result = await response.json() as { authorization_url: string };
+		const authorizationUrl = new URL(result.authorization_url);
+
+		expect(response.status).toBe(200);
+		expect(authorizationUrl.origin).toBe('https://discord.com');
+		expect(authorizationUrl.searchParams.get('scope')).toBe('identify');
+		expect(authorizationUrl.searchParams.get('redirect_uri')).toBe('https://kyouroga.example/api/member/profile/discord/callback');
+		expect(authorizationUrl.searchParams.get('state')).toMatch(/^[a-f0-9]{64}$/);
+		expect(preparedStatements.some((statement) => statement.query.includes('INSERT INTO organization_member_oauth_states'))).toBe(true);
+	});
+
+	it('links the Discord identity avatar without storing the OAuth access token', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const connectResponse = await worker.fetch(memberRequest('/api/member/profile/discord/connect', 'POST', {}), environment);
+		const connectResult = await connectResponse.json() as { authorization_url: string };
+		const state = new URL(connectResult.authorization_url).searchParams.get('state');
+		if (!state) throw new Error('Discord OAuth state was not returned.');
+		const requests: Array<{ url: string; authorization?: string }> = [];
+		vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			requests.push({ url, authorization: new Headers(init?.headers).get('Authorization') || undefined });
+			return url.endsWith('/oauth2/token')
+				? new Response(JSON.stringify({ access_token: 'temporary-discord-token', token_type: 'Bearer' }), {
+					headers: { 'Content-Type': 'application/json' },
+				})
+				: new Response(JSON.stringify({ id: '123456789012345678', avatar: 'avatarhash' }), {
+					headers: { 'Content-Type': 'application/json' },
+				});
+		});
+		try {
+			const callback = await worker.fetch(new Request(
+				`https://kyouroga.example/api/member/profile/discord/callback?code=one-time-code&state=${state}`,
+			), environment);
+			const linkedAccountUpdate = updates.find((update) =>
+				update.query.includes('SET discord_user_id = ?, discord_avatar_hash = ?'),
+			);
+
+			expect(callback.status).toBe(303);
+			expect(callback.headers.get('Location')).toBe('https://kyouroga.example/workspace/settings?avatar=connected');
+			expect(requests[1].authorization).toBe('Bearer temporary-discord-token');
+			expect(linkedAccountUpdate?.values.slice(0, 3)).toEqual([
+				'123456789012345678',
+				'avatarhash',
+				'87654321-4321-4321-4321-210987654321',
+			]);
+			expect(linkedAccountUpdate?.values).not.toContain('temporary-discord-token');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('applies the selected Discord avatar only when the profile is saved', async () => {
+		const { environment, updates, memberRow } = createEnvironment('Developer');
+		memberRow.discord_user_id = '123456789012345678';
+		memberRow.discord_avatar_hash = 'avatarhash';
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: 'Bio',
+			profile_links: [],
+			public_note: '',
+			avatar_source: 'discord',
+		}), environment);
+		const profileUpdate = updates.find((update) => update.query.includes('SET bio = ?, profile_links = ?, public_note = ?, avatar_key = ?, avatar_source = ?'));
+
+		expect(response.status).toBe(200);
+		expect(profileUpdate?.values).toContain('discord');
+	});
+
+	it('removes an uploaded avatar only when the profile is saved', async () => {
+		const { environment, updates, memberRow, avatarObjects } = createEnvironment('Developer');
+		memberRow.avatar_key = 'member-avatars/87654321-4321-4321-4321-210987654321/profile';
+		memberRow.avatar_source = 'upload';
+		avatarObjects.set(memberRow.avatar_key, {
+			bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer,
+			contentType: 'image/png',
+		});
+		const response = await worker.fetch(memberRequest('/api/member/profile', 'PUT', {
+			bio: 'Bio',
+			profile_links: [],
+			public_note: '',
+			avatar_source: '',
+			remove_uploaded_avatar: true,
+		}), environment);
+		const profileUpdate = updates.find((update) => update.query.includes('SET bio = ?, profile_links = ?, public_note = ?, avatar_key = ?, avatar_source = ?'));
+
+		expect(response.status).toBe(200);
+		expect(profileUpdate?.values.slice(3, 5)).toEqual(['', '']);
+		expect(avatarObjects.has(memberRow.avatar_key)).toBe(false);
+	});
+
 	it('denies member management to accounts without Lead Developer or Admin Staff access', async () => {
 		const { environment, updates } = createEnvironment('Collaborator');
 		const response = await worker.fetch(memberRequest('/api/member/management/members'), environment);
 		expect(response.status).toBe(403);
 		expect(updates).toHaveLength(0);
+	});
+
+	it('lets a signed-in member submit an account deletion request for review', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/account/deletion', 'POST', {}), environment);
+		const result = await response.json() as { deletion_request: { status: string } };
+
+		expect(response.status).toBe(201);
+		expect(result.deletion_request.status).toBe('pending');
+		expect(updates[0].query).toContain('INSERT INTO organization_member_deletion_requests');
+	});
+
+	it('lets a member cancel an active deletion request', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/account/deletion', 'DELETE', {}), environment);
+
+		expect(response.status).toBe(200);
+		expect(updates[0].query).toContain("status IN ('pending', 'scheduled')");
+		expect(updates[0].query).toContain("SET status = 'canceled'");
+	});
+
+	it('restricts deletion request reviews to Admin Staff', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer');
+		const response = await worker.fetch(memberRequest('/api/member/management/deletion-requests'), environment);
+
+		expect(response.status).toBe(403);
+		expect(updates).toHaveLength(0);
+	});
+
+	it('schedules approved account deletions for 24 hours after review', async () => {
+		const deletionRequest = { member_id: targetId, status: 'pending' };
+		const { environment, updates } = createEnvironment('Contributor', true, 'Developer', undefined, deletionRequest);
+		const response = await worker.fetch(memberRequest(
+			'/api/member/management/deletion-requests/12345678-1234-1234-1234-123456789012',
+			'POST',
+			{ action: 'approve' },
+		), environment);
+		const update = updates.find((statement) =>
+			statement.query.includes('UPDATE organization_member_deletion_requests SET status = ?'),
+		);
+		const reviewedAt = Date.parse(update?.values[1] || '');
+		const scheduledFor = Date.parse(update?.values[2] || '');
+
+		expect(response.status).toBe(200);
+		expect(update?.values[0]).toBe('scheduled');
+		expect(scheduledFor - reviewedAt).toBe(24 * 60 * 60 * 1000);
+	});
+
+	it('lets Admin Staff deny a pending account deletion request', async () => {
+		const deletionRequest = { member_id: targetId, status: 'pending' };
+		const { environment, updates } = createEnvironment('Contributor', true, 'Developer', undefined, deletionRequest);
+		const response = await worker.fetch(memberRequest(
+			'/api/member/management/deletion-requests/12345678-1234-1234-1234-123456789012',
+			'POST',
+			{ action: 'deny' },
+		), environment);
+
+		expect(response.status).toBe(200);
+		expect(updates[0].values[0]).toBe('denied');
+		expect(updates[0].values[2]).toBe('');
+	});
+
+	it('lets Admin Staff delete an account immediately and revoke its sessions', async () => {
+		const deletionRequest = { member_id: targetId, status: 'scheduled' };
+		const { environment, batchStatements, getBatchCalls } = createEnvironment(
+			'Contributor',
+			true,
+			'Developer',
+			undefined,
+			deletionRequest,
+		);
+		const response = await worker.fetch(memberRequest(
+			'/api/member/management/deletion-requests/12345678-1234-1234-1234-123456789012',
+			'POST',
+			{ action: 'delete_now' },
+		), environment);
+
+		expect(response.status).toBe(200);
+		expect(getBatchCalls()).toBe(1);
+		expect(batchStatements[0].query).toContain('SET is_active = 0');
+		expect(batchStatements[1].query).toContain('DELETE FROM organization_member_sessions');
+		expect(batchStatements[2].query).toContain("SET status = 'completed'");
+	});
+
+	it('runs scheduled account deletion cleanup from the Worker cron handler', async () => {
+		const { environment, batchStatements } = createEnvironment('Developer');
+		const waitUntilPromises: Promise<unknown>[] = [];
+		worker.scheduled?.({ cron: '* * * * *' }, environment, {
+			waitUntil(promise) {
+				waitUntilPromises.push(promise);
+			},
+		});
+		await Promise.all(waitUntilPromises);
+
+		expect(batchStatements).toHaveLength(3);
+		expect(batchStatements[0].query).toContain("status = 'scheduled' AND scheduled_for <= ?");
+		expect(batchStatements[1].query).toContain('DELETE FROM organization_member_sessions');
+		expect(batchStatements[2].query).toContain("SET status = 'completed'");
 	});
 
 	it('shows other Lead Developers in the directory for Lead Developers', async () => {
