@@ -80,8 +80,6 @@ export function initializeWorkspaceInbox(
 	const ideaCount = app.querySelector<HTMLElement>('[data-inbox-count]');
 	const overviewIdeaCount = app.querySelector<HTMLElement>('[data-overview-idea-count]');
 	const overviewAnalyticsIdeaCount = app.querySelector<HTMLElement>('[data-overview-analytics-idea-count]');
-	const submissionCount = app.querySelector<HTMLElement>('[data-inbox-submission-count]');
-	const inboxTotalCount = app.querySelector<HTMLElement>('[data-inbox-total-count]');
 	const inboxIdeaCount = app.querySelector<HTMLElement>('[data-inbox-idea-count]');
 	const inboxAnnouncementCount = app.querySelector<HTMLElement>('[data-inbox-announcement-count]');
 	const submissionList = app.querySelector<HTMLElement>('[data-inbox-submissions]');
@@ -106,6 +104,7 @@ export function initializeWorkspaceInbox(
 	let activeFilter: 'all' | 'idea' | 'email' = 'all';
 	let canViewIdeas = true;
 	let submissions: WorkspaceIdea[] = [];
+	let hasLoadedSubmissions = false;
 	let announcements: WorkspaceAnnouncement[] = [];
 	let markAnnouncementRead: (announcementId: string) => Promise<void> = async () => undefined;
 
@@ -114,13 +113,59 @@ export function initializeWorkspaceInbox(
 		const unreadEmails = announcements.filter((announcement) => !announcement.is_read).length;
 		const unreadTotal = unreadIdeas + unreadEmails;
 		if (ideaCount) {
-			ideaCount.textContent = String(unreadTotal);
+			ideaCount.textContent = unreadTotal ? String(unreadTotal) : '';
 			ideaCount.setAttribute('aria-label', `${unreadTotal} unread ${unreadTotal === 1 ? 'message' : 'messages'}`);
 		}
-		if (submissionCount) submissionCount.textContent = String(unreadTotal);
-		if (inboxTotalCount) inboxTotalCount.textContent = String(unreadTotal);
-		if (inboxIdeaCount) inboxIdeaCount.textContent = String(unreadIdeas);
-		if (inboxAnnouncementCount) inboxAnnouncementCount.textContent = String(unreadEmails);
+		if (inboxIdeaCount) inboxIdeaCount.textContent = unreadIdeas ? String(unreadIdeas) : '';
+		if (inboxAnnouncementCount) inboxAnnouncementCount.textContent = unreadEmails ? String(unreadEmails) : '';
+	};
+
+	const updateListEmptyState = (): void => {
+		let empty = submissionList.querySelector<HTMLParagraphElement>('.inbox-list-empty');
+		if (!empty) {
+			empty = createTextElement('p', 'inbox-list-empty', '');
+			submissionList.append(empty);
+		}
+		const hasVisibleMessages = Array.from(submissionList.querySelectorAll<HTMLElement>('[data-inbox-type]'))
+			.some((item) => !item.hidden);
+		empty.textContent = activeFilter === 'idea'
+			? 'No ideas yet.'
+			: activeFilter === 'email'
+				? 'No organization emails yet.'
+				: 'Your inbox is empty.';
+		empty.hidden = hasVisibleMessages;
+	};
+
+	const showEmptyDetail = (showDetailOnMobile = false): void => {
+		selectedIdeaId = '';
+		selectedInboxType = null;
+		submissionList.querySelectorAll<HTMLElement>('.inbox-idea-item').forEach((item) => {
+			item.classList.remove('is-selected');
+			item.setAttribute('aria-pressed', 'false');
+		});
+		conversationPanel.replaceChildren();
+		const backButton = createTextElement('button', 'inbox-mobile-back', '');
+		backButton.type = 'button';
+		const backIcon = document.createElement('i');
+		backIcon.className = 'fa-solid fa-arrow-left';
+		backIcon.setAttribute('aria-hidden', 'true');
+		backButton.append(backIcon, document.createTextNode('Back to inbox'));
+		backButton.addEventListener('click', () => {
+			app.querySelector<HTMLElement>('.inbox-layout')?.classList.remove('is-reading');
+		});
+		const empty = document.createElement('div');
+		empty.className = 'inbox-detail-empty';
+		const icon = document.createElement('span');
+		const iconElement = document.createElement('i');
+		iconElement.className = 'fa-regular fa-lightbulb';
+		iconElement.setAttribute('aria-hidden', 'true');
+		icon.append(iconElement);
+		const title = createTextElement('h2', '', 'Choose a message to read');
+		const description = createTextElement('p', '', 'Ideas and organization emails appear here.');
+		empty.append(icon, title, description);
+		conversationPanel.append(backButton);
+		conversationPanel.append(empty);
+		app.querySelector<HTMLElement>('.inbox-layout')?.classList.toggle('is-reading', showDetailOnMobile);
 	};
 
 	const setCanViewIdeas = (canView: boolean): void => {
@@ -142,19 +187,14 @@ export function initializeWorkspaceInbox(
 		submissionList.querySelectorAll<HTMLElement>('[data-inbox-type]').forEach((item) => {
 			item.hidden = filter !== 'all' && item.dataset.inboxType !== filter;
 		});
-		submissionList.querySelectorAll<HTMLElement>('.inbox-list-empty').forEach((item) => {
-			item.hidden = filter === 'email';
-		});
+		updateListEmptyState();
 		if (!canViewIdeas && filter === 'idea') {
 			activeFilter = 'email';
 			setFilter('email');
 			return;
 		}
 		if (filter !== 'all' && selectedInboxType && selectedInboxType !== filter) {
-			selectedInboxType = null;
-			selectedIdeaId = '';
-			conversationPanel.replaceChildren();
-			app.querySelector<HTMLElement>('.inbox-layout')?.classList.remove('is-reading');
+			showEmptyDetail();
 		}
 		if (emailNotConnected) {
 			emailNotConnected.hidden = filter !== 'email';
@@ -208,6 +248,7 @@ export function initializeWorkspaceInbox(
 			button.className = `inbox-idea-item inbox-announcement-item${announcement.is_read ? '' : ' is-unread'}`;
 			button.dataset.inboxType = 'email';
 			button.dataset.announcementId = announcement.id;
+			button.hidden = activeFilter !== 'all' && activeFilter !== 'email';
 			button.setAttribute('aria-pressed', 'false');
 			const senderLine = document.createElement('span');
 			senderLine.className = 'inbox-idea-item-sender-line';
@@ -253,6 +294,7 @@ export function initializeWorkspaceInbox(
 			submissionList.append(button);
 		}
 		updateUnreadCounts();
+		updateListEmptyState();
 		const totalItems = submissions.length + announcements.length;
 		if (overviewAnalyticsIdeaCount) {
 			overviewAnalyticsIdeaCount.textContent = String(totalItems);
@@ -264,15 +306,15 @@ export function initializeWorkspaceInbox(
 	const renderOverviewMessages = (): void => {
 		if (!overviewInbox) return;
 		overviewInbox.replaceChildren();
-		const messages = [
+		const recentMail = [
 			...submissions.map((idea) => ({ type: 'idea' as const, date: idea.created_at, idea })),
 			...announcements.map((announcement) => ({ type: 'email' as const, date: announcement.created_at, announcement })),
-		].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5);
-		if (messages.length === 0) {
-			overviewInbox.append(createTextElement('p', 'workspace-inbox-empty', 'Your latest messages will appear here.'));
+		].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 3);
+		if (recentMail.length === 0) {
+			overviewInbox.append(createTextElement('p', 'workspace-inbox-empty', 'Your latest mail will appear here.'));
 			return;
 		}
-		for (const message of messages) {
+		for (const message of recentMail) {
 			const row = document.createElement('button');
 			row.type = 'button';
 			row.className = 'workspace-inbox-preview-row';
@@ -345,8 +387,9 @@ export function initializeWorkspaceInbox(
 		if (overviewAnalyticsIdeaCount) {
 			overviewAnalyticsIdeaCount.textContent = '0';
 		}
-		overviewInbox?.replaceChildren(createTextElement('p', 'workspace-inbox-empty', 'Your latest submissions will appear here.'));
+		overviewInbox?.replaceChildren(createTextElement('p', 'workspace-inbox-empty', 'Your latest mail will appear here.'));
 		updateUnreadCounts();
+		showEmptyDetail();
 		setFilter(canViewIdeas ? 'all' : 'email');
 		setStatus(inboxStatus, '');
 	};
@@ -416,9 +459,9 @@ export function initializeWorkspaceInbox(
 					throw new Error(await responseMessage(readResponse, 'Could not mark this idea as read.'));
 				}
 				idea.is_read = true;
-				Array.from(submissionList.querySelectorAll<HTMLElement>('[data-idea-id]'))
-					.find((item) => item.dataset.ideaId === ideaId)
-					?.classList.remove('is-unread');
+				const item = Array.from(submissionList.querySelectorAll<HTMLElement>('[data-idea-id]'))
+					.find((candidate) => candidate.dataset.ideaId === ideaId);
+				item?.classList.remove('is-unread');
 				updateUnreadCounts();
 			}
 			setStatus(inboxStatus, '');
@@ -577,7 +620,9 @@ export function initializeWorkspaceInbox(
 		if (!submissionList || !canViewIdeas) {
 			return;
 		}
-		setStatus(inboxStatus, 'Loading submissions…');
+		if (!hasLoadedSubmissions) {
+			setStatus(inboxStatus, 'Loading submissions…');
+		}
 		try {
 			const response = await fetch('/api/member/ideas', {
 				credentials: 'same-origin',
@@ -592,7 +637,11 @@ export function initializeWorkspaceInbox(
 			}
 			const { ideas: loadedSubmissions } = await response.json() as { ideas: WorkspaceIdea[] };
 			submissions = loadedSubmissions;
+			hasLoadedSubmissions = true;
 			submissionList.replaceChildren();
+			const empty = createTextElement('p', 'inbox-list-empty', '');
+			empty.hidden = true;
+			submissionList.append(empty);
 			if (overviewIdeaCount) {
 				overviewIdeaCount.textContent = String(submissions.length);
 			}
@@ -600,57 +649,50 @@ export function initializeWorkspaceInbox(
 				overviewAnalyticsIdeaCount.textContent = String(submissions.length + announcements.length);
 			}
 			renderOverviewMessages();
-			if (submissions.length === 0) {
-				const empty = createTextElement('p', 'inbox-list-empty', 'No inbox have been recorded yet.');
-				empty.dataset.inboxType = 'idea';
-				submissionList.append(empty);
-			} else {
-				for (const idea of submissions) {
-					const button = document.createElement('button');
-					button.type = 'button';
-					button.className = `inbox-idea-item${idea.id === selectedIdeaId ? ' is-selected' : ''}${idea.is_read ? '' : ' is-unread'}`;
-					button.dataset.inboxType = 'idea';
-					button.dataset.ideaId = idea.id;
-					button.setAttribute('aria-pressed', String(idea.id === selectedIdeaId));
-					const senderLine = document.createElement('span');
-					senderLine.className = 'inbox-idea-item-sender-line';
-					const avatar = createTextElement('span', 'inbox-idea-item-avatar', idea.name.trim().charAt(0).toUpperCase() || '?');
-					avatar.setAttribute('aria-hidden', 'true');
-					senderLine.append(
-						avatar,
-						createTextElement('strong', 'inbox-idea-item-sender', idea.name),
-						createTextElement('time', 'inbox-idea-item-date', formatDate(idea.created_at)),
-					);
-					const date = senderLine.querySelector('time');
-					if (date) {
-						date.dateTime = idea.created_at;
-					}
-					const subjectLine = document.createElement('span');
-					subjectLine.className = 'inbox-idea-item-heading';
-					subjectLine.append(
-						createTextElement('strong', 'inbox-idea-item-title', idea.title),
-						createTextElement('span', 'inbox-message-type', 'Idea'),
-					);
-					button.append(senderLine, subjectLine, createTextElement('span', 'inbox-idea-item-summary', idea.description));
-					button.addEventListener('click', () => {
-						submissionList.querySelectorAll('.inbox-idea-item').forEach((item) => {
-							item.classList.remove('is-selected');
-							item.setAttribute('aria-pressed', 'false');
-						});
-						button.classList.add('is-selected');
-						button.setAttribute('aria-pressed', 'true');
-						app.querySelector<HTMLElement>('.inbox-layout')?.classList.add('is-reading');
-						void loadConversation(idea.id, true);
-					});
-					submissionList.append(button);
+			for (const idea of submissions) {
+				const button = document.createElement('button');
+				button.type = 'button';
+				button.className = `inbox-idea-item${idea.id === selectedIdeaId ? ' is-selected' : ''}${idea.is_read ? '' : ' is-unread'}`;
+				button.dataset.inboxType = 'idea';
+				button.dataset.ideaId = idea.id;
+				button.hidden = activeFilter !== 'all' && activeFilter !== 'idea';
+				button.setAttribute('aria-pressed', String(idea.id === selectedIdeaId));
+				const senderLine = document.createElement('span');
+				senderLine.className = 'inbox-idea-item-sender-line';
+				const avatar = createTextElement('span', 'inbox-idea-item-avatar', idea.name.trim().charAt(0).toUpperCase() || '?');
+				avatar.setAttribute('aria-hidden', 'true');
+				senderLine.append(
+					avatar,
+					createTextElement('strong', 'inbox-idea-item-sender', idea.name),
+					createTextElement('time', 'inbox-idea-item-date', formatDate(idea.created_at)),
+				);
+				const date = senderLine.querySelector('time');
+				if (date) {
+					date.dateTime = idea.created_at;
 				}
+				const subjectLine = document.createElement('span');
+				subjectLine.className = 'inbox-idea-item-heading';
+				subjectLine.append(
+					createTextElement('strong', 'inbox-idea-item-title', idea.title),
+					createTextElement('span', 'inbox-message-type', 'Idea'),
+				);
+				button.append(senderLine, subjectLine, createTextElement('span', 'inbox-idea-item-summary', idea.description));
+				button.addEventListener('click', () => {
+					submissionList.querySelectorAll('.inbox-idea-item').forEach((item) => {
+						item.classList.remove('is-selected');
+						item.setAttribute('aria-pressed', 'false');
+					});
+					button.classList.add('is-selected');
+					button.setAttribute('aria-pressed', 'true');
+					app.querySelector<HTMLElement>('.inbox-layout')?.classList.add('is-reading');
+					void loadConversation(idea.id, true);
+				});
+				submissionList.insertBefore(button, empty);
 			}
 			renderAnnouncements();
 			setStatus(inboxStatus, '');
 			setFilter(activeFilter);
-			const selectedIdea = submissions.find((idea) => idea.id === preferredIdeaId)
-				|| submissions.find((idea) => idea.id === selectedIdeaId)
-				|| submissions[0];
+			const selectedIdea = preferredIdeaId ? submissions.find((idea) => idea.id === preferredIdeaId) : undefined;
 			if (selectedIdea) {
 				selectedIdeaId = selectedIdea.id;
 				const selectedButton = [...submissionList.querySelectorAll<HTMLButtonElement>('.inbox-idea-item')]

@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Montserrat:wght@500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Montserrat:wght@500;600;700&display=swap');
 @import '@fortawesome/fontawesome-free/css/all.min.css';
 
 :root {
@@ -14,9 +14,11 @@
 
 * { box-sizing: border-box; }
 
-* {
+@supports not selector(::-webkit-scrollbar) {
+	* {
 	scrollbar-color: var(--scrollbar-thumb) transparent;
 	scrollbar-width: thin;
+	}
 }
 
 *::-webkit-scrollbar { width: 6px; height: 6px; }

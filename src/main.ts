@@ -3,6 +3,7 @@ import './styles/components.css';
 import './styles/themes.css';
 import { initializeAboutDirectory } from './pages/AboutDirectory';
 import { AboutPage } from './pages/AboutPage';
+import { BlogPage } from './pages/projects/BlogPage';
 import { FeaturedProjectsPage } from './pages/projects/FeaturedProjectsPage';
 import { IdeasPage } from './pages/projects/IdeasPage';
 import { initializeWorkspaceInbox } from './pages/WorkspaceInbox';
@@ -35,6 +36,7 @@ if (app) {
 	const isOpenSourcePage = currentPath === '/projects/open-source';
 	const isSimpleKissPage = currentPath === '/projects/open-source/simplekiss';
 	const isResourcesPage = currentPath === '/resource';
+	const isBlogPage = currentPath === '/blog';
 	const projectsPage = new ProjectsPage();
 	const ideasPage = new IdeasPage();
 	const aboutPage = new AboutPage();
@@ -42,6 +44,7 @@ if (app) {
 	const featuredProjectsPage = new FeaturedProjectsPage();
 	const openSourcePage = new OpenSourcePage();
 	const simpleKissPage = new SimpleKissPage();
+	const blogPage = new BlogPage();
 	const renderMainContent = () => {
 		if (isProjectsPage) {
 			return projectsPage.render();
@@ -63,6 +66,9 @@ if (app) {
 		}
 		if (isSimpleKissPage) {
 			return simpleKissPage.render();
+		}
+		if (isBlogPage) {
+			return blogPage.render();
 		}
 		if (isResourcesPage) {
 			return '<div class="page-shell"><div class="page-intro"><p class="eyebrow">Resources</p><h1 class="page-title">Resources</h1></div></div>';
@@ -175,7 +181,7 @@ if (app) {
 				<div class="nav-menu-group">
 
 				<div class="nav-menu" data-nav="projects">
-					<button type="button" class="nav-menu-trigger" aria-expanded="false">Projects <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+					<a class="nav-menu-trigger" href="/projects" aria-expanded="false">Projects <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></a>
 					<div class="nav-menu-panel">
 						<div class="nav-menu-panel-inner">
 							<div class="nav-menu-column">
@@ -241,8 +247,37 @@ if (app) {
 			</div>
 		</aside>
 
-		<main class="${isProjectsPage || isAboutPage || isIdeasPage || isWorkspaceRoute || isFeaturedProjectsPage || isOpenSourcePage || isSimpleKissPage || isResourcesPage ? 'project-page' : 'home-page'}">
+		<main class="${isProjectsPage || isAboutPage || isIdeasPage || isWorkspaceRoute || isFeaturedProjectsPage || isOpenSourcePage || isSimpleKissPage || isResourcesPage || isBlogPage ? 'project-page' : 'home-page'}">
 			${renderMainContent()}
+			${isWorkspaceRoute ? '' : `
+			<aside class="community-callout" aria-label="Get involved with Kyouroga">
+				<div class="community-callout-heading">
+					<h2>Build something useful with us.</h2>
+					<div class="community-callout-actions">
+						<a class="community-callout-action" href="https://github.com/Kyouroga" target="_blank" rel="noopener noreferrer">
+							<i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+							<span><strong>Contribute</strong><small>Improve projects and help shape what comes next.</small></span>
+							<i class="fa-solid fa-arrow-up-right-from-square community-callout-arrow" aria-hidden="true"></i>
+						</a>
+						<a class="community-callout-action" href="/projects/ideas">
+							<i class="fa-regular fa-lightbulb" aria-hidden="true"></i>
+							<span><strong>Send ideas</strong><small>Share a thought, feature, or useful improvement.</small></span>
+							<i class="fa-solid fa-arrow-right community-callout-arrow" aria-hidden="true"></i>
+						</a>
+						<a class="community-callout-action" href="https://discord.gg/nRTwgNBX6Z" target="_blank" rel="noopener noreferrer">
+							<i class="fa-brands fa-discord" aria-hidden="true"></i>
+							<span><strong>Join Discord</strong><small>Meet the community and follow the work.</small></span>
+							<i class="fa-solid fa-arrow-up-right-from-square community-callout-arrow" aria-hidden="true"></i>
+						</a>
+					</div>
+				</div>
+				<div class="community-callout-visual" aria-hidden="true">
+					<span class="community-callout-orbit community-callout-orbit--one"></span>
+					<span class="community-callout-orbit community-callout-orbit--two"></span>
+					<span class="community-callout-visual-card"><i class="fa-solid fa-code-pull-request"></i></span>
+				</div>
+			</aside>
+			`}
 		</main>
 
 		<footer class="site-footer" aria-label="Footer">
@@ -264,7 +299,7 @@ if (app) {
 					<div class="site-footer-group">
 						<h2>Organization</h2>
 						<a href="/about">About</a>
-						<a href="/blog" data-disabled-nav aria-disabled="true">Blog</a>
+						<a href="/blog">Blog</a>
 					</div>
 				</nav>
 			</div>
@@ -530,9 +565,12 @@ if (app) {
 		collaboration: 'Contributions and fresh perspectives are welcome. The work gets better when more people can help shape it.',
 		growth: "A first version doesn't have to be perfect. We test, listen, and keep improving.",
 	};
+	const principleKeys = Object.keys(principleDetails);
 	const savedPrinciple = localStorage.getItem('kyouroga-principle');
 	const initialPrinciple = savedPrinciple && principleDetails[savedPrinciple] ? savedPrinciple : 'practicality';
 	let principleSweepReversed = false;
+	let principleInterval: number | undefined;
+	let principleInteractionTimeout: number | undefined;
 
 	const selectPrinciple = (selectedPrinciple: string, animate: boolean) => {
 		const selectedButton = principleButtons.find((button) => button.dataset.principle === selectedPrinciple);
@@ -552,12 +590,35 @@ if (app) {
 		}
 	};
 
+	const startPrincipleCycle = (): void => {
+		if (principleInterval !== undefined) window.clearInterval(principleInterval);
+		principleInterval = window.setInterval(() => {
+			const activePrinciple = principleButtons.find((button) => button.classList.contains('is-active'))?.dataset.principle;
+			const activeIndex = activePrinciple ? principleKeys.indexOf(activePrinciple) : -1;
+			const nextIndex = activeIndex >= 0 ? (activeIndex + 1) % principleKeys.length : 0;
+			selectPrinciple(principleKeys[nextIndex], true);
+		}, 15000);
+	};
+
 	selectPrinciple(initialPrinciple, true);
+	startPrincipleCycle();
 
 	principleButtons.forEach((button) => {
 		button.addEventListener('click', () => {
 			const selectedPrinciple = button.dataset.principle;
-			if (selectedPrinciple) selectPrinciple(selectedPrinciple, true);
+			if (!selectedPrinciple) return;
+			selectPrinciple(selectedPrinciple, true);
+			if (principleInterval !== undefined) window.clearInterval(principleInterval);
+			principleInterval = undefined;
+			if (principleInteractionTimeout !== undefined) window.clearTimeout(principleInteractionTimeout);
+			principleInteractionTimeout = window.setTimeout(() => {
+				principleInteractionTimeout = undefined;
+				const activePrinciple = principleButtons.find((item) => item.classList.contains('is-active'))?.dataset.principle;
+				const activeIndex = activePrinciple ? principleKeys.indexOf(activePrinciple) : -1;
+				const nextIndex = activeIndex >= 0 ? (activeIndex + 1) % principleKeys.length : 0;
+				selectPrinciple(principleKeys[nextIndex], true);
+				startPrincipleCycle();
+			}, 20000);
 		});
 	});
 	const containModalScroll = (modal: HTMLElement | null) => {
@@ -748,22 +809,9 @@ if (app) {
 		});
 	};
 
-	app.querySelectorAll<HTMLButtonElement>('.nav-menu-trigger').forEach((trigger) => {
-		const menu = trigger.parentElement;
-		const isResourcesMenu = menu?.dataset.nav === 'resources';
-
-		trigger.addEventListener('click', () => {
-			if (isResourcesMenu) {
-				return;
-			}
-			if (!menu) return;
-			const isOpen = menu.classList.contains('is-open');
-			menu.classList.remove('is-dismissed');
-			closeDesktopNavMenus();
-			if (!isOpen) {
-				menu.classList.add('is-open');
-				trigger.setAttribute('aria-expanded', 'true');
-			}
+	app.querySelectorAll<HTMLButtonElement>('.nav-menu[data-nav="resources"] .nav-menu-trigger').forEach((trigger) => {
+		trigger.addEventListener('click', (event) => {
+			event.preventDefault();
 		});
 	});
 

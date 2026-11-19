@@ -30,7 +30,7 @@ export class IdeasPage extends BasePage {
             </div>
           </section>
 
-          <section class="open-source-section" aria-labelledby="ideas-contact-title">
+          <section class="open-source-section ideas-contact-section" aria-labelledby="ideas-contact-title">
             <h2 id="ideas-contact-title">Send us your idea</h2>
             <p class="open-source-section-intro">Fill in the form below with what you’re thinking. We’ll save your idea and email you a confirmation.</p>
             <div class="ideas-submission-layout">

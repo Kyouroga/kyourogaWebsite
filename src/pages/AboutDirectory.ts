@@ -6,6 +6,7 @@ interface PublicMember {
 	bio: string;
 	profile_links: string[];
 	public_note: string;
+	avatar_url?: string | null;
 }
 
 function createText<K extends keyof HTMLElementTagNameMap>(
@@ -44,16 +45,52 @@ function renderMember(member: PublicMember): HTMLElement {
 
 	if (member.public_note) {
 		const note = document.createElement('blockquote');
-		note.className = 'about-member-note';
-		note.append(createText('p', '', member.public_note));
+		note.className = 'about-member-note is-collapsed';
+		const noteText = createText('p', '', member.public_note);
+		const toggle = createText('button', 'about-member-note-toggle', '…');
+		toggle.type = 'button';
+		toggle.hidden = true;
+		toggle.setAttribute('aria-label', 'Expand note');
+		toggle.setAttribute('aria-expanded', 'false');
+		toggle.addEventListener('click', () => {
+			const expanded = note.classList.toggle('is-expanded');
+			note.classList.toggle('is-collapsed', !expanded);
+			toggle.textContent = expanded ? 'Minimize' : '…';
+			toggle.setAttribute('aria-label', expanded ? 'Collapse note' : 'Expand note');
+			toggle.setAttribute('aria-expanded', String(expanded));
+		});
+		note.append(
+			noteText,
+			toggle,
+		);
 		card.append(note);
+	} else {
+		const notePlaceholder = document.createElement('div');
+		notePlaceholder.className = 'about-member-note-placeholder';
+		notePlaceholder.setAttribute('aria-hidden', 'true');
+		notePlaceholder.append(
+			createText('span', 'about-member-note-placeholder-line', ''),
+			createText('span', 'about-member-note-placeholder-line', ''),
+			createText('span', 'about-member-note-placeholder-dot', ''),
+		);
+		card.append(notePlaceholder);
 	}
 
 	const heading = document.createElement('header');
 	heading.className = 'about-member-card-heading';
 	const initials = member.name.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase();
+	const avatar = createText('span', 'about-member-avatar', initials || '?');
+	if (member.avatar_url) {
+		const image = document.createElement('img');
+		image.src = member.avatar_url;
+		image.alt = '';
+		image.loading = 'lazy';
+		image.setAttribute('aria-hidden', 'true');
+		image.addEventListener('error', () => image.remove());
+		avatar.append(image);
+	}
 	heading.append(
-		createText('span', 'about-member-avatar', initials || '?'),
+		avatar,
 	);
 	const nameGroup = document.createElement('div');
 	nameGroup.append(
@@ -62,7 +99,8 @@ function renderMember(member: PublicMember): HTMLElement {
 	);
 	heading.append(nameGroup);
 
-	card.append(heading, createText('p', 'about-member-bio', member.bio));
+	const bio = createText('p', 'about-member-bio', member.bio);
+	card.append(heading, bio);
 
 	const links = document.createElement('nav');
 	links.className = 'about-member-links';
@@ -70,9 +108,17 @@ function renderMember(member: PublicMember): HTMLElement {
 	for (const profileLink of member.profile_links) {
 		addProfileLink(links, profileLink);
 	}
-	if (links.childElementCount > 0) {
-		card.append(links);
+	if (links.childElementCount === 0) {
+		const placeholder = document.createElement('span');
+		placeholder.className = 'about-member-links-empty';
+		placeholder.append(
+			createText('i', 'fa-solid fa-link', ''),
+			createText('span', '', 'Profile links coming soon'),
+		);
+		placeholder.firstElementChild?.setAttribute('aria-hidden', 'true');
+		links.append(placeholder);
 	}
+	card.append(links);
 	return card;
 }
 
@@ -92,6 +138,33 @@ export async function initializeAboutDirectory(app: HTMLDivElement): Promise<voi
 			throw new Error('Member profiles could not be loaded. Please try again later.');
 		}
 		grid.replaceChildren(...directoryResponse.members.map(renderMember));
+		const syncBioHeights = (): void => {
+			const bios = [...grid.querySelectorAll<HTMLElement>('.about-member-bio')];
+			for (const bio of bios) {
+				bio.style.height = 'auto';
+			}
+			const sharedHeight = Math.ceil(Math.max(0, ...bios.map((bio) => bio.getBoundingClientRect().height)));
+			for (const bio of bios) {
+				bio.style.height = `${sharedHeight}px`;
+			}
+		};
+		let bioResizeFrame = 0;
+		window.addEventListener('resize', () => {
+			window.cancelAnimationFrame(bioResizeFrame);
+			bioResizeFrame = window.requestAnimationFrame(syncBioHeights);
+		});
+		requestAnimationFrame(() => {
+			syncBioHeights();
+			for (const note of grid.querySelectorAll<HTMLElement>('.about-member-note')) {
+				const text = note.querySelector<HTMLElement>('p');
+				const toggle = note.querySelector<HTMLButtonElement>('.about-member-note-toggle');
+				if (text && toggle && text.scrollHeight > text.clientHeight + 1) {
+					toggle.hidden = false;
+				} else {
+					note.classList.remove('is-collapsed');
+				}
+			}
+		});
 		if (directoryResponse.members.length === 0) {
 			status.textContent = 'Member profiles will appear here once they have been added.';
 			status.setAttribute('data-empty', 'true');

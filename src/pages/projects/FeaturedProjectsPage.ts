@@ -48,9 +48,14 @@ export class FeaturedProjectsPage extends BasePage {
                   </div>
                   <h3>Don't Copy!</h3>
                   <p>An informational website about originality and the importance of making work that's truly your own.</p>
-                  <a class="featured-project-link" href="https://github.com/Kyouroga/dontcopy" target="_blank" rel="noopener noreferrer">
-                    GitHub <i class="fa-brands fa-github" aria-hidden="true"></i>
-                  </a>
+                  <div class="featured-project-actions">
+                    <button class="featured-project-link" type="button" disabled aria-label="Website coming soon">
+                      Website <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                    </button>
+                    <a class="featured-project-link" href="https://github.com/Kyouroga/dontcopy" target="_blank" rel="noopener noreferrer">
+                      GitHub <i class="fa-brands fa-github" aria-hidden="true"></i>
+                    </a>
+                  </div>
                 </div>
               </article>
 
@@ -62,9 +67,14 @@ export class FeaturedProjectsPage extends BasePage {
                   </div>
                   <h3>FrenReign</h3>
                   <p>A website for the FrenReign Minecraft server, with updates and details for its community.</p>
-                  <a class="featured-project-link" href="https://github.com/Kyouroga/FrenReignWebsite" target="_blank" rel="noopener noreferrer">
-                    GitHub <i class="fa-brands fa-github" aria-hidden="true"></i>
-                  </a>
+                  <div class="featured-project-actions">
+                    <button class="featured-project-link" type="button" disabled aria-label="Website coming soon">
+                      Website <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                    </button>
+                    <a class="featured-project-link" href="https://github.com/Kyouroga/FrenReignWebsite" target="_blank" rel="noopener noreferrer">
+                      GitHub <i class="fa-brands fa-github" aria-hidden="true"></i>
+                    </a>
+                  </div>
                 </div>
               </article>
             </div>

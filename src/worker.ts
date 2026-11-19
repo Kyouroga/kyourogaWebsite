@@ -12,6 +12,19 @@ interface D1Database {
 	batch(statements: D1PreparedStatement[]): Promise<unknown[]>;
 }
 
+interface R2ObjectBody {
+	body: ReadableStream<Uint8Array>;
+	httpMetadata?: { contentType?: string };
+	etag?: string;
+	httpEtag?: string;
+}
+
+interface R2Bucket {
+	get(key: string): Promise<R2ObjectBody | null>;
+	put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+	delete(key: string): Promise<void>;
+}
+
 interface RateLimitBinding {
 	limit(options: { key: string }): Promise<{ success: boolean }>;
 }
@@ -19,18 +32,29 @@ interface RateLimitBinding {
 interface WorkerEnvironment {
 	ASSETS: { fetch(request: Request): Promise<Response> };
 	IDEAS_DB: D1Database;
-	IDEA_SUBMISSION_LIMITER: RateLimitBinding;
+	PROFILE_IMAGES?: R2Bucket;
 	MEMBER_LOGIN_LIMITER: RateLimitBinding;
 	MEMBER_ACCOUNT_LOGIN_LIMITER: RateLimitBinding;
 	MEMBER_REPLY_LIMITER: RateLimitBinding;
 	RESEND_API_KEY: string;
 	IDEAS_FROM_EMAIL: string;
 	IDEA_REPLY_TO: string;
+	DISCORD_CLIENT_ID?: string;
+	DISCORD_CLIENT_SECRET?: string;
 	LOCAL_EMAIL_PREVIEW?: string;
 }
 
 interface WorkerHandler {
 	fetch(request: Request, env: WorkerEnvironment): Promise<Response>;
+	scheduled?(controller: ScheduledController, env: WorkerEnvironment, context: WorkerExecutionContext): void;
+}
+
+interface ScheduledController {
+	cron: string;
+}
+
+interface WorkerExecutionContext {
+	waitUntil(promise: Promise<unknown>): void;
 }
 
 interface IdeaSubmission {
@@ -61,6 +85,10 @@ interface OrganizationMemberProfile {
 	bio: string;
 	profile_links: string[];
 	public_note: string;
+	avatar_source?: string;
+	avatar_key?: string;
+	discord_user_id?: string;
+	discord_avatar_hash?: string;
 	is_admin_staff: boolean;
 	is_public: boolean;
 }
@@ -76,6 +104,20 @@ interface StoredOrganizationMemberAccount extends Omit<OrganizationMemberAccount
 	profile_links: string;
 	is_admin_staff: number;
 	is_public: number;
+}
+
+interface StoredPublicOrganizationMember {
+	id: string;
+	name: string;
+	role: string;
+	bio: string;
+	profile_links: string;
+	public_note: string;
+	avatar_source: string;
+	avatar_key: string;
+	discord_user_id: string;
+	discord_avatar_hash: string;
+	updated_at: string;
 }
 
 const ORGANIZATION_ROLES = ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'] as const;
@@ -251,7 +293,7 @@ async function getAuthenticatedMember(request: Request, env: WorkerEnvironment):
 	const tokenHash = await sha256(token);
 	const now = new Date().toISOString();
 	const member = await env.IDEAS_DB.prepare(
-		'SELECT m.id, m.name, m.email, m.role, m.bio, m.profile_links, m.public_note, m.is_admin_staff, m.is_public FROM organization_member_sessions s JOIN organization_members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1',
+		'SELECT m.id, m.name, m.email, m.role, m.bio, m.profile_links, m.public_note, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash, m.is_admin_staff, m.is_public FROM organization_member_sessions s JOIN organization_members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1',
 	).bind(tokenHash, now).first<StoredOrganizationMemberAccount>();
 	return member ? {
 		...member,
@@ -322,9 +364,9 @@ function isOrganizationMemberProfile(input: unknown): input is Record<string, un
 		return false;
 	}
 	const profile = input as Record<string, unknown>;
-	return typeof profile.bio === 'string'
-		&& profile.bio.trim().length > 0
-		&& profile.bio.trim().length <= 800
+	const bio = typeof profile.bio === 'string' ? profile.bio.replace(/\s+/g, ' ').trim() : '';
+	return bio.length > 0
+		&& bio.length <= 250
 		&& Array.isArray(profile.profile_links)
 		&& typeof profile.public_note === 'string'
 		&& profile.public_note.trim().length <= 60;
@@ -342,17 +384,95 @@ function canAccessIdeas(member: OrganizationMemberAccount): boolean {
 	return member.role === 'Lead Developer' || member.role === 'Developer' || member.role === 'Collaborator';
 }
 
+function getDiscordAvatarUrl(userId: string, avatarHash: string): string {
+	if (!avatarHash) {
+		const defaultAvatarIndex = Number((BigInt(userId) >> 22n) % 6n);
+		return `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex}.png`;
+	}
+	const extension = avatarHash.startsWith('a_') ? 'gif' : 'png';
+	return `https://cdn.discordapp.com/avatars/${encodeURIComponent(userId)}/${encodeURIComponent(avatarHash)}.${extension}?size=128`;
+}
+
+function getMemberAvatarUrl(member: Pick<OrganizationMemberAccount, 'id' | 'avatar_source' | 'avatar_key' | 'discord_user_id' | 'discord_avatar_hash'>): string | null {
+	if (member.avatar_source === 'upload' && member.avatar_key) {
+		return '/api/member/profile/avatar/uploaded';
+	}
+	if (member.avatar_source === 'discord' && member.discord_user_id) {
+		return getDiscordAvatarUrl(member.discord_user_id, member.discord_avatar_hash || '');
+	}
+	return null;
+}
+
+async function getStoredAvatarResponse(env: WorkerEnvironment, key: string, cacheControl: string): Promise<Response> {
+	if (!env.PROFILE_IMAGES) {
+		return jsonResponse({ message: 'Profile picture storage is unavailable.' }, 503);
+	}
+	const object = await env.PROFILE_IMAGES.get(key);
+	if (!object) {
+		return jsonResponse({ message: 'Profile picture not found.' }, 404);
+	}
+	const headers = new Headers({
+		'Cache-Control': cacheControl,
+		'Content-Type': object.httpMetadata?.contentType || 'application/octet-stream',
+		'X-Content-Type-Options': 'nosniff',
+		'Referrer-Policy': 'no-referrer',
+	});
+	if (object.httpEtag || object.etag) {
+		headers.set('ETag', object.httpEtag || object.etag || '');
+	}
+	return new Response(object.body, { headers });
+}
+
+async function getPublicOrganizationMemberAvatar(env: WorkerEnvironment, memberId: string): Promise<Response> {
+	if (!/^[0-9a-f-]{36}$/i.test(memberId)) {
+		return jsonResponse({ message: 'Profile picture not found.' }, 404);
+	}
+	try {
+		const member = await env.IDEAS_DB.prepare(
+			'SELECT avatar_key FROM organization_members WHERE id = ? AND is_active = 1 AND is_public = 1 AND avatar_source = ?',
+		).bind(memberId, 'upload').first<{ avatar_key: string }>();
+		if (!member?.avatar_key) {
+			return jsonResponse({ message: 'Profile picture not found.' }, 404);
+		}
+		return await getStoredAvatarResponse(env, member.avatar_key, 'public, max-age=3600');
+	} catch (error) {
+		console.error('Could not load a public organization member picture.', error);
+		return jsonResponse({ message: 'Profile picture is unavailable right now.' }, 503);
+	}
+}
+
+async function getOrganizationMemberUploadedAvatar(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!member.avatar_key) {
+		return jsonResponse({ message: 'Profile picture not found.' }, 404);
+	}
+	try {
+		return await getStoredAvatarResponse(env, member.avatar_key, 'private, no-store');
+	} catch (error) {
+		console.error('Could not load an organization member picture.', error);
+		return jsonResponse({ message: 'Profile picture is unavailable right now.' }, 503);
+	}
+}
+
 async function getPublicOrganizationMembers(env: WorkerEnvironment): Promise<Response> {
 	try {
 		const profileQuery = await env.IDEAS_DB.prepare(
-			'SELECT name, role, bio, profile_links, public_note FROM organization_members WHERE is_active = 1 AND is_public = 1 ORDER BY name COLLATE NOCASE',
-		).all<Omit<StoredOrganizationMemberAccount, 'id' | 'email' | 'is_active' | 'is_admin_staff' | 'is_public' | 'password_salt' | 'password_hash'>>();
+			'SELECT id, name, role, bio, profile_links, public_note, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, updated_at FROM organization_members WHERE is_active = 1 AND is_public = 1 ORDER BY name COLLATE NOCASE',
+		).all<StoredPublicOrganizationMember>();
 		return jsonResponse({ members: profileQuery.results.map((profile) => ({
 			name: profile.name,
 			role: profile.role,
 			bio: profile.bio,
 			profile_links: parseProfileLinks(profile.profile_links),
 			public_note: profile.public_note,
+			avatar_url: profile.avatar_source === 'upload' && profile.avatar_key
+				? `/api/about/member-avatars/${encodeURIComponent(profile.id)}?v=${encodeURIComponent(profile.updated_at)}`
+				: profile.avatar_source === 'discord' && profile.discord_user_id
+					? getDiscordAvatarUrl(profile.discord_user_id, profile.discord_avatar_hash || '')
+					: null,
 		})) }, 200);
 	} catch (error) {
 		console.error('Could not load public organization member profiles.', error);
@@ -662,10 +782,278 @@ async function getOrganizationMemberProfile(request: Request, env: WorkerEnviron
 			bio: member.bio,
 			profile_links: member.profile_links,
 			public_note: member.public_note,
+			avatar_url: getMemberAvatarUrl(member),
+			discord_avatar_url: member.discord_user_id
+				? getDiscordAvatarUrl(member.discord_user_id, member.discord_avatar_hash || '')
+				: null,
+			avatar_source: member.avatar_source || '',
+			has_uploaded_avatar: Boolean(member.avatar_key),
+			discord_connected: Boolean(member.discord_user_id),
+			has_discord_avatar: Boolean(member.discord_user_id),
 			is_admin_staff: member.is_admin_staff,
 			is_public: member.is_public,
 		},
 	}, 200);
+}
+
+function profileSettingsRedirect(request: Request, avatarStatus: string): Response {
+	const destination = new URL('/workspace/settings', new URL(request.url).origin);
+	destination.searchParams.set('avatar', avatarStatus);
+	return new Response(null, {
+		status: 303,
+		headers: {
+			'Location': destination.toString(),
+			'Cache-Control': 'no-store',
+			'Referrer-Policy': 'no-referrer',
+		},
+	});
+}
+
+function getDiscordRedirectUri(request: Request): string {
+	return new URL('/api/member/profile/discord/callback', new URL(request.url).origin).toString();
+}
+
+async function beginDiscordConnection(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The Discord connection could not be started.' }, 403);
+	}
+	if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET) {
+		return jsonResponse({ message: 'Discord connection is not configured yet.' }, 503);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const state = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+	const stateHash = await sha256(state);
+	const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+	try {
+		await env.IDEAS_DB.prepare(
+			'DELETE FROM organization_member_oauth_states WHERE expires_at <= ?',
+		).bind(new Date().toISOString()).run();
+		await env.IDEAS_DB.prepare(
+			'INSERT INTO organization_member_oauth_states (state_hash, member_id, expires_at) VALUES (?, ?, ?)',
+		).bind(stateHash, member.id, expiresAt).run();
+		const authorizationUrl = new URL('https://discord.com/oauth2/authorize');
+		authorizationUrl.searchParams.set('client_id', env.DISCORD_CLIENT_ID);
+		authorizationUrl.searchParams.set('response_type', 'code');
+		authorizationUrl.searchParams.set('scope', 'identify');
+		authorizationUrl.searchParams.set('state', state);
+		authorizationUrl.searchParams.set('redirect_uri', getDiscordRedirectUri(request));
+		return jsonResponse({ authorization_url: authorizationUrl.toString() }, 200);
+	} catch (error) {
+		console.error('Could not create a Discord authorization request.', error);
+		return jsonResponse({ message: 'Discord connection could not be started right now.' }, 503);
+	}
+}
+
+async function completeDiscordConnection(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	const state = url.searchParams.get('state') || '';
+	if (!/^[0-9a-f]{64}$/i.test(state)) {
+		return profileSettingsRedirect(request, 'error');
+	}
+	let stateRecord: { member_id: string } | null;
+	try {
+		stateRecord = await env.IDEAS_DB.prepare(
+			'DELETE FROM organization_member_oauth_states WHERE state_hash = ? AND expires_at > ? RETURNING member_id',
+		).bind(await sha256(state), new Date().toISOString()).first<{ member_id: string }>();
+	} catch (error) {
+		console.error('Could not validate a Discord authorization response.', error);
+		return profileSettingsRedirect(request, 'error');
+	}
+	if (!stateRecord) {
+		return profileSettingsRedirect(request, 'error');
+	}
+	if (url.searchParams.has('error')) {
+		return profileSettingsRedirect(request, 'canceled');
+	}
+	const code = url.searchParams.get('code') || '';
+	if (!code || code.length > 2048 || !env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET) {
+		return profileSettingsRedirect(request, 'error');
+	}
+	try {
+		const redirectUri = getDiscordRedirectUri(request);
+		const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				client_id: env.DISCORD_CLIENT_ID,
+				client_secret: env.DISCORD_CLIENT_SECRET,
+				grant_type: 'authorization_code',
+				code,
+				redirect_uri: redirectUri,
+			}),
+		});
+		if (!tokenResponse.ok) {
+			console.error('Discord rejected an organization member OAuth token exchange.', tokenResponse.status);
+			return profileSettingsRedirect(request, 'error');
+		}
+		const tokenResult = await tokenResponse.json() as { access_token?: unknown; token_type?: unknown };
+		if (typeof tokenResult.access_token !== 'string'
+			|| tokenResult.access_token.length > 4096
+			|| typeof tokenResult.token_type !== 'string'
+			|| tokenResult.token_type.toLowerCase() !== 'bearer') {
+			return profileSettingsRedirect(request, 'error');
+		}
+		const userResponse = await fetch('https://discord.com/api/users/@me', {
+			headers: {
+				Authorization: `Bearer ${tokenResult.access_token}`,
+				'User-Agent': 'Kyouroga Website (https://kyouroga.org)',
+			},
+		});
+		if (!userResponse.ok) {
+			console.error('Discord rejected an organization member identity request.', userResponse.status);
+			return profileSettingsRedirect(request, 'error');
+		}
+		const discordUser = await userResponse.json() as { id?: unknown; avatar?: unknown };
+		if (typeof discordUser.id !== 'string'
+			|| !/^\d{17,20}$/.test(discordUser.id)
+			|| (discordUser.avatar !== null
+				&& (typeof discordUser.avatar !== 'string' || !/^[a-zA-Z0-9_]{1,128}$/.test(discordUser.avatar)))) {
+			return profileSettingsRedirect(request, 'error');
+		}
+		const avatarHash = typeof discordUser.avatar === 'string' ? discordUser.avatar : '';
+		const update = await env.IDEAS_DB.prepare(
+			'UPDATE organization_members SET discord_user_id = ?, discord_avatar_hash = ? WHERE id = ? AND is_active = 1',
+		).bind(
+			discordUser.id,
+			avatarHash,
+			stateRecord.member_id,
+		).run();
+		if (update.meta?.changes === 0) {
+			return profileSettingsRedirect(request, 'error');
+		}
+		return profileSettingsRedirect(request, 'connected');
+	} catch (error) {
+		console.error('Could not complete a Discord connection for an organization member.', error);
+		return profileSettingsRedirect(request, 'error');
+	}
+}
+
+function getAvatarContentType(bytes: Uint8Array): string | null {
+	if (bytes.length >= 8
+		&& bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+		&& bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+		return 'image/png';
+	}
+	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+		return 'image/jpeg';
+	}
+	if (bytes.length >= 12
+		&& String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF'
+		&& String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') {
+		return 'image/webp';
+	}
+	return null;
+}
+
+async function uploadOrganizationMemberAvatar(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The profile picture could not be uploaded.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!env.PROFILE_IMAGES) {
+		return jsonResponse({ message: 'Profile picture storage is unavailable.' }, 503);
+	}
+	const maxBytes = 2 * 1024 * 1024;
+	if (Number(request.headers.get('Content-Length') || 0) > maxBytes) {
+		return jsonResponse({ message: 'Choose an image smaller than 2 MiB.' }, 413);
+	}
+	try {
+		const reader = request.body?.getReader();
+		if (!reader) {
+			return jsonResponse({ message: 'Choose a PNG, JPEG, or WebP image.' }, 400);
+		}
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			totalBytes += chunk.value.byteLength;
+			if (totalBytes > maxBytes) {
+				await reader.cancel();
+				return jsonResponse({ message: 'Choose an image smaller than 2 MiB.' }, 413);
+			}
+			chunks.push(chunk.value);
+		}
+		if (totalBytes === 0) {
+			return jsonResponse({ message: 'Choose a PNG, JPEG, or WebP image.' }, 400);
+		}
+		const buffer = new ArrayBuffer(totalBytes);
+		const bytes = new Uint8Array(buffer);
+		let offset = 0;
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		const detectedType = getAvatarContentType(bytes);
+		const requestedType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+		if (!detectedType || detectedType !== requestedType) {
+			return jsonResponse({ message: 'Upload a valid PNG, JPEG, or WebP image.' }, 400);
+		}
+		const key = `member-avatars/${member.id}/pending/${crypto.randomUUID()}`;
+		await env.PROFILE_IMAGES.put(key, buffer, { httpMetadata: { contentType: detectedType } });
+		return jsonResponse({
+			message: 'Profile picture is ready to save.',
+			avatar_upload_key: key,
+		}, 200);
+	} catch (error) {
+		console.error('Could not upload an organization member picture.', error);
+		return jsonResponse({ message: 'Profile picture could not be uploaded right now.' }, 503);
+	}
+}
+
+async function updateOrganizationMemberAvatar(request: Request, env: WorkerEnvironment, action: 'use-upload' | 'use-discord' | 'remove-upload' | 'disconnect-discord'): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The profile picture could not be updated.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (action === 'use-upload' && !member.avatar_key) {
+		return jsonResponse({ message: 'Upload a profile picture before selecting it.' }, 400);
+	}
+	if (action === 'use-discord' && !member.discord_user_id) {
+		return jsonResponse({ message: 'Connect a Discord account with a profile picture first.' }, 400);
+	}
+	if (action === 'disconnect-discord' && !member.discord_user_id) {
+		return jsonResponse({ message: 'No Discord account is connected.' }, 400);
+	}
+	const newSource = action === 'use-upload'
+		? 'upload'
+		: action === 'use-discord'
+			? 'discord'
+			: action === 'disconnect-discord'
+				? member.avatar_source === 'discord' ? '' : member.avatar_source || ''
+				: member.avatar_source === 'upload'
+					? member.discord_user_id ? 'discord' : ''
+					: member.avatar_source || '';
+	try {
+		if (action === 'disconnect-discord') {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET discord_user_id = ?, discord_avatar_hash = ?, avatar_source = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind('', '', newSource, new Date().toISOString(), member.id).run();
+		} else if (action === 'remove-upload') {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET avatar_key = ?, avatar_source = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind('', newSource, new Date().toISOString(), member.id).run();
+			if (member.avatar_key && env.PROFILE_IMAGES) {
+				await env.PROFILE_IMAGES.delete(member.avatar_key);
+			}
+		} else {
+			await env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET avatar_source = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(newSource, new Date().toISOString(), member.id).run();
+		}
+		return jsonResponse({ message: 'Profile picture settings updated.' }, 200);
+	} catch (error) {
+		console.error('Could not update organization member picture settings.', error);
+		return jsonResponse({ message: 'Profile picture settings could not be updated right now.' }, 503);
+	}
 }
 
 async function updateOrganizationMemberProfile(request: Request, env: WorkerEnvironment): Promise<Response> {
@@ -684,30 +1072,124 @@ async function updateOrganizationMemberProfile(request: Request, env: WorkerEnvi
 	if (!profileLinks) {
 		return jsonResponse({ message: 'Enter up to four valid profile links. Links must use https://.' }, 400);
 	}
+	const avatarSource = profileInput.avatar_source === undefined
+		? member.avatar_source || ''
+		: profileInput.avatar_source;
+	const removeUploadedAvatar = profileInput.remove_uploaded_avatar === true;
+	const stagedAvatarKey = profileInput.avatar_upload_key;
+	if (profileInput.remove_uploaded_avatar !== undefined && typeof profileInput.remove_uploaded_avatar !== 'boolean') {
+		return jsonResponse({ message: 'Choose a valid profile picture option.' }, 400);
+	}
+	if (avatarSource !== '' && avatarSource !== 'upload' && avatarSource !== 'discord') {
+		return jsonResponse({ message: 'Choose a valid profile picture option.' }, 400);
+	}
+	if (stagedAvatarKey !== undefined
+		&& (typeof stagedAvatarKey !== 'string'
+			|| !new RegExp(`^member-avatars/${member.id}/pending/[0-9a-f-]{36}$`, 'i').test(stagedAvatarKey))) {
+		return jsonResponse({ message: 'The selected profile picture could not be saved.' }, 400);
+	}
+	if (removeUploadedAvatar && stagedAvatarKey !== undefined) {
+		return jsonResponse({ message: 'Choose an image or remove the current one, not both.' }, 400);
+	}
+	const nextAvatarKey = stagedAvatarKey || (removeUploadedAvatar ? '' : member.avatar_key || '');
+	if (avatarSource === 'upload' && !nextAvatarKey) {
+		return jsonResponse({ message: 'Choose an uploaded image before saving it.' }, 400);
+	}
+	if (avatarSource === 'discord' && !member.discord_user_id) {
+		return jsonResponse({ message: 'Connect Discord before saving its profile picture.' }, 400);
+	}
+	if (stagedAvatarKey && !env.PROFILE_IMAGES) {
+		return jsonResponse({ message: 'Profile picture storage is unavailable.' }, 503);
+	}
+	if (stagedAvatarKey) {
+		try {
+			if (!await env.PROFILE_IMAGES?.get(stagedAvatarKey)) {
+				return jsonResponse({ message: 'The selected profile picture has expired. Choose it again.' }, 400);
+			}
+		} catch (error) {
+			console.error('Could not verify a staged organization member picture.', error);
+			return jsonResponse({ message: 'The selected profile picture could not be verified right now.' }, 503);
+		}
+	}
 	const profile = {
 		name: member.name,
 		role: member.role,
-		bio: profileInput.bio.trim(),
+		bio: profileInput.bio.replace(/\s+/g, ' ').trim(),
 		profile_links: profileLinks,
 		public_note: profileInput.public_note.trim(),
 	};
 	try {
 		await env.IDEAS_DB.prepare(
-			'UPDATE organization_members SET bio = ?, profile_links = ?, public_note = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+			'UPDATE organization_members SET bio = ?, profile_links = ?, public_note = ?, avatar_key = ?, avatar_source = ?, updated_at = ? WHERE id = ? AND is_active = 1',
 		).bind(
 			profile.bio,
 			JSON.stringify(profile.profile_links),
 			profile.public_note,
+			nextAvatarKey,
+			avatarSource,
 			new Date().toISOString(),
 			member.id,
 		).run();
+		if ((removeUploadedAvatar || (stagedAvatarKey && member.avatar_key && member.avatar_key !== stagedAvatarKey))
+			&& member.avatar_key && env.PROFILE_IMAGES) {
+			try {
+				await env.PROFILE_IMAGES.delete(member.avatar_key);
+			} catch (error) {
+				console.error('Could not remove a replaced organization member picture.', error);
+			}
+		}
 		return jsonResponse({
 			message: 'Your profile has been saved.',
-			profile: { ...profile, email: member.email, is_admin_staff: member.is_admin_staff, is_public: member.is_public },
+			profile: {
+				...profile,
+				email: member.email,
+				avatar_url: getMemberAvatarUrl({
+					...member,
+					avatar_source: avatarSource,
+					avatar_key: nextAvatarKey,
+				}),
+				discord_avatar_url: member.discord_user_id
+					? getDiscordAvatarUrl(member.discord_user_id, member.discord_avatar_hash || '')
+					: null,
+				avatar_source: avatarSource,
+				has_uploaded_avatar: Boolean(nextAvatarKey),
+				discord_connected: Boolean(member.discord_user_id),
+				has_discord_avatar: Boolean(member.discord_user_id),
+				is_admin_staff: member.is_admin_staff,
+				is_public: member.is_public,
+			},
 		}, 200);
 	} catch (error) {
 		console.error('Could not save an organization member profile.', error);
 		return jsonResponse({ message: 'Your profile could not be saved right now.' }, 503);
+	}
+}
+
+async function discardStagedOrganizationMemberAvatar(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The staged profile picture could not be removed.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	if (!env.PROFILE_IMAGES) {
+		return jsonResponse({ message: 'Profile picture storage is unavailable.' }, 503);
+	}
+	const input = await readJsonBody(request, 1000);
+	const key = typeof input === 'object' && input !== null
+		? (input as Record<string, unknown>).avatar_upload_key
+		: null;
+	if (typeof key !== 'string'
+		|| !new RegExp(`^member-avatars/${member.id}/pending/[0-9a-f-]{36}$`, 'i').test(key)) {
+		return jsonResponse({ message: 'The staged profile picture is invalid.' }, 400);
+	}
+	try {
+		await env.PROFILE_IMAGES.delete(key);
+		return jsonResponse({ message: 'Staged profile picture removed.' }, 200);
+	} catch (error) {
+		console.error('Could not remove a staged organization member picture.', error);
+		return jsonResponse({ message: 'The staged profile picture could not be removed right now.' }, 503);
 	}
 }
 
@@ -737,6 +1219,230 @@ async function getManagedOrganizationMembers(request: Request, env: WorkerEnviro
 	} catch (error) {
 		console.error('Could not load organization members for management.', error);
 		return jsonResponse({ message: 'Could not load organization members right now.' }, 503);
+	}
+}
+
+async function getOrganizationMemberDeletionRequest(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	try {
+		const deletionRequest = await env.IDEAS_DB.prepare(
+			'SELECT status, requested_at, reviewed_at, scheduled_for FROM organization_member_deletion_requests WHERE member_id = ?',
+		).bind(member.id).first<{
+			status: string;
+			requested_at: string;
+			reviewed_at: string | null;
+			scheduled_for: string | null;
+		}>();
+		return jsonResponse({ deletion_request: deletionRequest }, 200);
+	} catch (error) {
+		console.error('Could not load an organization member deletion request.', error);
+		return jsonResponse({ message: 'Your deletion request status could not be loaded right now.' }, 503);
+	}
+}
+
+async function requestOrganizationMemberDeletion(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The deletion request could not be submitted.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	const requestedAt = new Date().toISOString();
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			`INSERT INTO organization_member_deletion_requests (id, member_id, status, requested_at, reviewed_at, scheduled_for, updated_at)
+			VALUES (?, ?, 'pending', ?, NULL, NULL, ?)
+			ON CONFLICT(member_id) DO UPDATE SET
+				id = excluded.id, status = 'pending', requested_at = excluded.requested_at,
+				reviewed_at = NULL, scheduled_for = NULL, updated_at = excluded.updated_at
+			WHERE organization_member_deletion_requests.status IN ('denied', 'canceled')`,
+		).bind(crypto.randomUUID(), member.id, requestedAt, requestedAt).run();
+		if (result.meta?.changes === 0) {
+			return jsonResponse({ message: 'You already have an active deletion request.' }, 409);
+		}
+		return jsonResponse({
+			message: 'Your account deletion request has been sent to Admin Staff for review.',
+			deletion_request: { status: 'pending', requested_at: requestedAt, reviewed_at: null, scheduled_for: null },
+		}, 201);
+	} catch (error) {
+		console.error('Could not submit an organization member deletion request.', error);
+		return jsonResponse({ message: 'Your deletion request could not be submitted right now.' }, 503);
+	}
+}
+
+async function cancelOrganizationMemberDeletion(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The deletion request could not be canceled.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) {
+		return member;
+	}
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			"UPDATE organization_member_deletion_requests SET status = 'canceled', updated_at = ? WHERE member_id = ? AND status IN ('pending', 'scheduled')",
+		).bind(new Date().toISOString(), member.id).run();
+		if (result.meta?.changes === 0) {
+			return jsonResponse({ message: 'There is no active deletion request to cancel.' }, 409);
+		}
+		return jsonResponse({ message: 'Your account deletion request has been canceled.' }, 200);
+	} catch (error) {
+		console.error('Could not cancel an organization member deletion request.', error);
+		return jsonResponse({ message: 'Your deletion request could not be canceled right now.' }, 503);
+	}
+}
+
+async function getManagedOrganizationDeletionRequests(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!actor.is_admin_staff) {
+		return jsonResponse({ message: 'Only Admin Staff can review account deletion requests.' }, 403);
+	}
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			`SELECT r.id, r.member_id, r.status, r.requested_at, r.reviewed_at, r.scheduled_for,
+				m.name, m.email, m.role
+			FROM organization_member_deletion_requests r
+			JOIN organization_members m ON m.id = r.member_id
+			WHERE r.status IN ('pending', 'scheduled') AND m.is_active = 1
+			ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END, r.requested_at ASC`,
+		).all<{
+			id: string;
+			member_id: string;
+			status: 'pending' | 'scheduled';
+			requested_at: string;
+			reviewed_at: string | null;
+			scheduled_for: string | null;
+			name: string;
+			email: string;
+			role: string;
+		}>();
+		return jsonResponse({ requests: result.results }, 200);
+	} catch (error) {
+		console.error('Could not load organization member deletion requests.', error);
+		return jsonResponse({ message: 'Account deletion requests could not be loaded right now.' }, 503);
+	}
+}
+
+async function updateManagedOrganizationDeletionRequest(
+	request: Request,
+	env: WorkerEnvironment,
+	requestId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The deletion request could not be updated.' }, 403);
+	}
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!actor.is_admin_staff) {
+		return jsonResponse({ message: 'Only Admin Staff can review account deletion requests.' }, 403);
+	}
+	const input = await readJsonBody(request, 1024);
+	const action = typeof input === 'object' && input !== null
+		? (input as Record<string, unknown>).action
+		: null;
+	if (action !== 'approve' && action !== 'deny' && action !== 'cancel' && action !== 'delete_now') {
+		return jsonResponse({ message: 'Choose a valid action for this deletion request.' }, 400);
+	}
+	try {
+		const deletionRequest = await env.IDEAS_DB.prepare(
+			'SELECT member_id, status FROM organization_member_deletion_requests WHERE id = ?',
+		).bind(requestId).first<{ member_id: string; status: string }>();
+		if (!deletionRequest) {
+			return jsonResponse({ message: 'That deletion request could not be found.' }, 404);
+		}
+		const now = new Date().toISOString();
+		if (action === 'approve' || action === 'deny') {
+			if (deletionRequest.status !== 'pending') {
+				return jsonResponse({ message: 'This request has already been reviewed.' }, 409);
+			}
+			const scheduledFor = action === 'approve'
+				? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+				: null;
+			const status = action === 'approve' ? 'scheduled' : 'denied';
+			const result = await env.IDEAS_DB.prepare(
+				'UPDATE organization_member_deletion_requests SET status = ?, reviewed_at = ?, scheduled_for = ?, updated_at = ? WHERE id = ? AND status = ?',
+			).bind(status, now, scheduledFor || '', now, requestId, 'pending').run();
+			if (result.meta?.changes === 0) {
+				return jsonResponse({ message: 'This request has already been reviewed.' }, 409);
+			}
+			return jsonResponse({
+				message: action === 'approve'
+					? 'Deletion is scheduled for 24 hours from now.'
+					: 'The deletion request has been denied.',
+			}, 200);
+		}
+		if (action === 'cancel') {
+			if (deletionRequest.status !== 'scheduled' && deletionRequest.status !== 'pending') {
+				return jsonResponse({ message: 'This request is no longer active.' }, 409);
+			}
+			const result = await env.IDEAS_DB.prepare(
+				"UPDATE organization_member_deletion_requests SET status = 'canceled', updated_at = ? WHERE id = ? AND status IN ('pending', 'scheduled')",
+			).bind(now, requestId).run();
+			if (result.meta?.changes === 0) {
+				return jsonResponse({ message: 'This request is no longer active.' }, 409);
+			}
+			return jsonResponse({ message: 'The deletion request has been canceled.' }, 200);
+		}
+		if (deletionRequest.status !== 'pending' && deletionRequest.status !== 'scheduled') {
+			return jsonResponse({ message: 'This request is no longer active.' }, 409);
+		}
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				`UPDATE organization_members SET is_active = 0, updated_at = ?
+				WHERE id = ? AND is_active = 1 AND id IN (
+					SELECT member_id FROM organization_member_deletion_requests
+					WHERE id = ? AND status IN ('pending', 'scheduled')
+				)`,
+			).bind(now, deletionRequest.member_id, requestId),
+			env.IDEAS_DB.prepare(
+				`DELETE FROM organization_member_sessions WHERE member_id = ? AND EXISTS (
+					SELECT 1 FROM organization_member_deletion_requests WHERE id = ? AND status IN ('pending', 'scheduled')
+				)`,
+			).bind(deletionRequest.member_id, requestId),
+			env.IDEAS_DB.prepare(
+				"UPDATE organization_member_deletion_requests SET status = 'completed', updated_at = ? WHERE id = ? AND status IN ('pending', 'scheduled')",
+			).bind(now, requestId),
+		]);
+		return jsonResponse({ message: 'The account has been deleted immediately.' }, 200);
+	} catch (error) {
+		console.error('Could not update an organization member deletion request.', error);
+		return jsonResponse({ message: 'The deletion request could not be updated right now.' }, 503);
+	}
+}
+
+async function completeScheduledOrganizationMemberDeletions(env: WorkerEnvironment): Promise<void> {
+	const now = new Date().toISOString();
+	try {
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				`UPDATE organization_members SET is_active = 0, updated_at = ?
+				WHERE id IN (
+					SELECT member_id FROM organization_member_deletion_requests
+					WHERE status = 'scheduled' AND scheduled_for <= ?
+				) AND is_active = 1`,
+			).bind(now, now),
+			env.IDEAS_DB.prepare(
+				`DELETE FROM organization_member_sessions WHERE member_id IN (
+					SELECT member_id FROM organization_member_deletion_requests
+					WHERE status = 'scheduled' AND scheduled_for <= ?
+				)`,
+			).bind(now),
+			env.IDEAS_DB.prepare(
+				"UPDATE organization_member_deletion_requests SET status = 'completed', updated_at = ? WHERE status = 'scheduled' AND scheduled_for <= ?",
+			).bind(now, now),
+		]);
+	} catch (error) {
+		console.error('Could not complete scheduled organization member deletions.', error);
+		throw error;
 	}
 }
 
@@ -1060,6 +1766,41 @@ async function createOrganizationAnnouncement(request: Request, env: WorkerEnvir
 }
 
 async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	if (url.pathname === '/api/member/profile/discord/callback') {
+		return request.method === 'GET' ? completeDiscordConnection(request, env, url) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/discord/connect') {
+		return request.method === 'POST' ? beginDiscordConnection(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/discord') {
+		return request.method === 'DELETE'
+			? updateOrganizationMemberAvatar(request, env, 'disconnect-discord')
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/avatar/uploaded') {
+		return request.method === 'GET' ? getOrganizationMemberUploadedAvatar(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/avatar/staged') {
+		return request.method === 'DELETE' ? discardStagedOrganizationMemberAvatar(request, env) : apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/avatar/upload') {
+		if (request.method === 'PUT') {
+			return uploadOrganizationMemberAvatar(request, env);
+		}
+		return request.method === 'DELETE'
+			? updateOrganizationMemberAvatar(request, env, 'remove-upload')
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/avatar/use-upload') {
+		return request.method === 'POST'
+			? updateOrganizationMemberAvatar(request, env, 'use-upload')
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/profile/avatar/use-discord') {
+		return request.method === 'POST'
+			? updateOrganizationMemberAvatar(request, env, 'use-discord')
+			: apiMethodNotAllowed();
+	}
 	if (url.pathname === '/api/member/auth/login') {
 		return request.method === 'POST' ? loginOrganizationMember(request, env) : apiMethodNotAllowed();
 	}
@@ -1087,6 +1828,15 @@ async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironm
 		}
 		return request.method === 'PUT' ? updateOrganizationMemberProfile(request, env) : apiMethodNotAllowed();
 	}
+	if (url.pathname === '/api/member/account/deletion') {
+		if (request.method === 'GET') {
+			return getOrganizationMemberDeletionRequest(request, env);
+		}
+		if (request.method === 'POST') {
+			return requestOrganizationMemberDeletion(request, env);
+		}
+		return request.method === 'DELETE' ? cancelOrganizationMemberDeletion(request, env) : apiMethodNotAllowed();
+	}
 	if (url.pathname === '/api/member/management/members') {
 		if (request.method === 'GET') {
 			return getManagedOrganizationMembers(request, env);
@@ -1100,6 +1850,15 @@ async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironm
 		}
 		return request.method === 'PUT'
 			? updateManagedOrganizationMember(request, env, managedMemberRoute[1])
+			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/management/deletion-requests') {
+		return request.method === 'GET' ? getManagedOrganizationDeletionRequests(request, env) : apiMethodNotAllowed();
+	}
+	const deletionRequestRoute = url.pathname.match(/^\/api\/member\/management\/deletion-requests\/([0-9a-f-]{36})$/i);
+	if (deletionRequestRoute) {
+		return request.method === 'POST'
+			? updateManagedOrganizationDeletionRequest(request, env, deletionRequestRoute[1])
 			: apiMethodNotAllowed();
 	}
 	if (url.pathname === '/api/member/announcements') {
@@ -1339,26 +2098,41 @@ async function submitIdea(request: Request, env: WorkerEnvironment): Promise<Res
 		return jsonResponse({ message: 'The submission could not be accepted.' }, 403);
 	}
 
-	const clientIp = request.headers.get('CF-Connecting-IP');
+	if (env.LOCAL_EMAIL_PREVIEW !== 'true' && (!env.RESEND_API_KEY || !env.IDEAS_FROM_EMAIL)) {
+		console.error('Idea submission email settings are missing.');
+		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
+	}
+
+	const clientIp = getClientIp(request);
 	if (!clientIp) {
 		console.error('Cloudflare did not provide a client IP for idea-submission rate limiting.');
 		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
 	}
 
-	let rateLimit: { success: boolean };
+	let dailyLimit: { submission_count: number } | null;
 	try {
-		rateLimit = await env.IDEA_SUBMISSION_LIMITER.limit({ key: clientIp });
+		const ipHash = await sha256(clientIp);
+		const submissionDate = new Date().toISOString().slice(0, 10);
+		dailyLimit = await env.IDEAS_DB.prepare(
+			`INSERT INTO idea_submission_daily_limits (ip_hash, submission_date, submission_count)
+			VALUES (?, ?, 1)
+			ON CONFLICT(ip_hash) DO UPDATE SET
+				submission_date = excluded.submission_date,
+				submission_count = CASE
+					WHEN idea_submission_daily_limits.submission_date = excluded.submission_date
+					THEN idea_submission_daily_limits.submission_count + 1
+					ELSE 1
+				END
+			WHERE idea_submission_daily_limits.submission_date <> excluded.submission_date
+				OR idea_submission_daily_limits.submission_count < 2
+			RETURNING submission_count`,
+		).bind(ipHash, submissionDate).first<{ submission_count: number }>();
 	} catch (error) {
-		console.error('The idea-submission rate limiter failed.', error);
+		console.error('The daily idea-submission limit check failed.', error);
 		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
 	}
-	if (!rateLimit.success) {
-		return jsonResponse({ message: 'You’ve sent several ideas recently. Please try again later.' }, 429);
-	}
-
-	if (env.LOCAL_EMAIL_PREVIEW !== 'true' && (!env.RESEND_API_KEY || !env.IDEAS_FROM_EMAIL)) {
-		console.error('Idea submission email settings are missing.');
-		return jsonResponse({ message: 'Submissions are temporarily unavailable. Please try again later.' }, 503);
+	if (!dailyLimit) {
+		return jsonResponse({ message: 'This network has reached the limit of 2 ideas for today. Please try again tomorrow.' }, 429);
 	}
 
 	const submission: IdeaSubmission = {
@@ -1617,6 +2391,17 @@ async function createIdeaReply(
 	}, 201);
 }
 
+async function cleanupExpiredIdeaSubmissionLimits(env: WorkerEnvironment): Promise<void> {
+	const expirationDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+	try {
+		await env.IDEAS_DB.prepare(
+			'DELETE FROM idea_submission_daily_limits WHERE submission_date < ?',
+		).bind(expirationDate).run();
+	} catch (error) {
+		console.error('Could not clean up expired idea-submission limits.', error);
+	}
+}
+
 async function localEmailPreviewPage(request: Request, env: WorkerEnvironment): Promise<Response> {
 	const hostname = new URL(request.url).hostname;
 	const localHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
@@ -1665,6 +2450,12 @@ async function handleLegacyLeadApi(request: Request, env: WorkerEnvironment, url
 }
 
 export default {
+	scheduled(_controller: ScheduledController, env: WorkerEnvironment, context: WorkerExecutionContext): void {
+		context.waitUntil(completeScheduledOrganizationMemberDeletions(env));
+		if (new Date().getUTCMinutes() === 0) {
+			context.waitUntil(cleanupExpiredIdeaSubmissionLimits(env));
+		}
+	},
 	async fetch(request: Request, env: WorkerEnvironment): Promise<Response> {
 		const url = new URL(request.url);
 		if (url.pathname === '/__local/email-previews') {
@@ -1675,6 +2466,12 @@ export default {
 		}
 		if (url.pathname === '/api/about/members') {
 			return request.method === 'GET' ? getPublicOrganizationMembers(env) : apiMethodNotAllowed();
+		}
+		const publicAvatarRoute = url.pathname.match(/^\/api\/about\/member-avatars\/([0-9a-f-]{36})$/i);
+		if (publicAvatarRoute) {
+			return request.method === 'GET'
+				? getPublicOrganizationMemberAvatar(env, publicAvatarRoute[1])
+				: apiMethodNotAllowed();
 		}
 		if (url.pathname.startsWith('/api/member/')) {
 			return handleOrganizationMemberApi(request, env, url);

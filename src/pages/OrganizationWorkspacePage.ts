@@ -4,11 +4,6 @@ export class OrganizationWorkspacePage extends BasePage {
 	protected getContent(): string {
 		return `
 			<div class="member-workspace">
-				<section class="member-login" data-member-auth-loading aria-live="polite">
-					<a class="member-workspace-brand" href="/workspace" aria-label="Kyouroga organization workspace"><img src="/kyouroga-logo.svg" alt="" /><span>KYOUROGA <small>ORGANIZATION WORKSPACE</small></span></a>
-					<div class="member-login-card"><p class="member-workspace-status">Checking your session…</p></div>
-				</section>
-
 				<section class="member-login" data-member-login aria-labelledby="member-login-title" hidden>
 					<a class="member-workspace-brand" href="/workspace" aria-label="Kyouroga organization workspace"><img src="/kyouroga-logo.svg" alt="" /><span>KYOUROGA <small>ORGANIZATION WORKSPACE</small></span></a>
 					<div class="member-login-card">
@@ -36,23 +31,23 @@ export class OrganizationWorkspacePage extends BasePage {
 					<div class="member-dashboard-content">
 						<nav class="workspace-nav" aria-label="Workspace pages" data-workspace-nav>
 							<a class="workspace-nav-link" href="/workspace" data-workspace-route="overview"><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> Overview</a>
-							<a class="workspace-nav-link" href="/workspace/inbox" data-workspace-route="inbox"><i class="fa-regular fa-envelope" aria-hidden="true"></i> Inbox <span class="workspace-nav-count" data-inbox-count>0</span></a>
+							<a class="workspace-nav-link" href="/workspace/inbox" data-workspace-route="inbox"><i class="fa-regular fa-envelope" aria-hidden="true"></i> Inbox <span class="workspace-nav-count" data-inbox-count aria-label="0 unread messages"></span></a>
 							<a class="workspace-nav-link" href="/workspace/management" data-workspace-route="management" data-management-nav hidden><i class="fa-solid fa-users-gear" aria-hidden="true"></i> Organization</a>
 						</nav>
 
 						<section class="workspace-panel workspace-overview" id="workspace-overview-panel" data-workspace-panel="overview">
 							<div class="workspace-welcome">
-								<div class="workspace-welcome-copy"><p class="member-workspace-eyebrow">Organization workspace</p><h1>Welcome back, <span data-overview-member-name>member</span>.</h1><p>Keep up with ideas and messages sent to your organization.</p><a class="workspace-overview-primary" href="/workspace/inbox"><i class="fa-regular fa-envelope" aria-hidden="true"></i> Go to inbox <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
+								<div class="workspace-welcome-copy"><p class="member-workspace-eyebrow">Organization workspace</p><h1>Welcome back, <span data-overview-member-name>member</span>.</h1><p>Your space to manage your profile and stay connected with your team.</p></div>
 							</div>
 							<section class="workspace-overview-stats" aria-label="Inbox summary">
-								<a class="workspace-stat-card workspace-stat-card-primary" href="/workspace/inbox"><span class="workspace-stat-icon"><i class="fa-solid fa-inbox" aria-hidden="true"></i></span><span class="workspace-stat-label">Inbox items</span><strong data-overview-analytics-idea-count>0</strong><small>All messages currently received</small></a>
+								<a class="workspace-stat-card workspace-stat-card-primary" href="/workspace/inbox"><span class="workspace-stat-icon"><i class="fa-solid fa-inbox" aria-hidden="true"></i></span><span class="workspace-stat-label">Inbox items</span><strong data-overview-analytics-idea-count>0</strong><small>All mail currently received</small></a>
 								<a class="workspace-stat-card" href="/workspace/inbox?type=idea" data-ideas-only><span class="workspace-stat-icon"><i class="fa-regular fa-lightbulb" aria-hidden="true"></i></span><span class="workspace-stat-label">Ideas</span><strong data-overview-idea-count>0</strong><small>Submitted through the ideas form</small></a>
 								<div class="workspace-stat-card workspace-stat-card-unavailable"><span class="workspace-stat-icon"><i class="fa-regular fa-envelope" aria-hidden="true"></i></span><span class="workspace-stat-label">Incoming emails</span><strong>Not connected</strong><small>Email from teammates and outside senders isn't connected yet</small></div>
 							</section>
 							<div class="workspace-overview-layout">
 								<section class="workspace-overview-inbox" aria-labelledby="workspace-overview-inbox-title">
-									<div class="workspace-overview-panel-heading"><div><p class="member-workspace-eyebrow">Your latest messages</p><h2 id="workspace-overview-inbox-title">Recent messages</h2></div><a class="workspace-text-action" href="/workspace/inbox">Open inbox <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
-									<div class="workspace-overview-inbox-list" data-workspace-overview-inbox><p class="workspace-inbox-empty">Your latest submissions will appear here.</p></div>
+									<div class="workspace-overview-panel-heading"><div><p class="member-workspace-eyebrow">Your latest mail</p><h2 id="workspace-overview-inbox-title">Recent mail</h2></div><a class="workspace-text-action" href="/workspace/inbox">Open inbox <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
+									<div class="workspace-overview-inbox-list" data-workspace-overview-inbox><p class="workspace-inbox-empty">Your latest mail will appear here.</p></div>
 								</section>
 								<aside class="workspace-overview-side">
 									<a class="workspace-settings-link" href="/workspace/settings"><span class="workspace-settings-link-icon"><i class="fa-solid fa-gear" aria-hidden="true"></i></span><span><strong>Profile settings</strong><small>Update your public profile and links</small></span><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
@@ -70,11 +65,11 @@ export class OrganizationWorkspacePage extends BasePage {
 								<p class="inbox-status" data-inbox-status role="status" aria-live="polite"></p>
 								<div class="inbox-layout">
 									<aside class="inbox-idea-list-panel" aria-label="Inbox messages">
-										<div class="inbox-idea-list-heading"><h2>Inbox items</h2><span data-inbox-submission-count>0</span></div>
+										<div class="inbox-idea-list-heading"><h2>Inbox items</h2></div>
 										<nav class="inbox-filters" aria-label="Filter inbox messages">
-											<button class="inbox-filter is-active" type="button" data-inbox-filter="all" aria-pressed="true">All <span data-inbox-total-count>0</span></button>
-											<button class="inbox-filter" type="button" data-inbox-filter="idea" data-ideas-only aria-pressed="false">Ideas <span data-inbox-idea-count>0</span></button>
-											<button class="inbox-filter" type="button" data-inbox-filter="email" aria-pressed="false">Emails <span data-inbox-announcement-count>0</span></button>
+											<button class="inbox-filter is-active" type="button" data-inbox-filter="all" aria-pressed="true">All</button>
+											<button class="inbox-filter" type="button" data-inbox-filter="idea" data-ideas-only aria-pressed="false">Ideas <span data-inbox-idea-count></span></button>
+											<button class="inbox-filter" type="button" data-inbox-filter="email" aria-pressed="false">Emails <span data-inbox-announcement-count></span></button>
 										</nav>
 										<div class="inbox-idea-list" data-inbox-submissions></div>
 										<div class="inbox-email-not-connected" data-inbox-email-empty hidden><i class="fa-regular fa-envelope" aria-hidden="true"></i><strong>Incoming email outside isn't connected</strong><span>Organization emails appear here. External email is not connected yet.</span></div>
@@ -125,7 +120,12 @@ export class OrganizationWorkspacePage extends BasePage {
 								<aside class="workspace-settings-sidebar">
 									<a class="workspace-settings-back" href="/workspace"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i><span>Account settings</span></a>
 									<div class="workspace-settings-sidebar-heading"><h2 id="workspace-settings-title">Account settings</h2><p>Manage your profile, account preferences, and security.</p></div>
-									<nav class="workspace-settings-nav" aria-label="Account settings sections">
+									<button class="workspace-settings-menu-toggle" type="button" aria-controls="workspace-settings-nav" aria-expanded="false">
+										<i class="fa-solid fa-bars" aria-hidden="true"></i>
+										<span data-settings-menu-label>Profile details</span>
+										<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+									</button>
+									<nav class="workspace-settings-nav" id="workspace-settings-nav" aria-label="Account settings sections">
 										<div class="workspace-settings-nav-group">
 											<p class="workspace-settings-nav-heading">Account</p>
 											<a href="#profile-details" data-settings-view="profile" aria-current="page"><i class="fa-regular fa-user" aria-hidden="true"></i> Profile details</a>
@@ -139,12 +139,12 @@ export class OrganizationWorkspacePage extends BasePage {
 											<a href="#security-log" data-settings-view="security-log"><i class="fa-regular fa-clock" aria-hidden="true"></i> Security log</a>
 										</div>
 									</nav>
-									<div class="workspace-settings-help" data-settings-profile-help><i class="fa-regular fa-eye" aria-hidden="true"></i><p>Your profile and public note are visible to anyone visiting your group. Don’t include private information.</p><a href="mailto:support@kyouroga.org">Need help? Contact the team <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
 								</aside>
 								<form class="member-profile-form" data-member-profile-form data-settings-content="profile">
 									<section class="workspace-settings-section" id="profile-details">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-user" aria-hidden="true"></i></span><div><h3>Profile details</h3><p>Only a Lead Developer can change your name or role. You can update your bio.</p></div></div>
-										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-name">Name <span aria-hidden="true">*</span></label><input id="profile-name" name="name" maxlength="100" disabled /></div><div class="ideas-form-field"><label for="profile-role">Role</label><input id="profile-role" name="role" maxlength="80" disabled /></div><div class="ideas-form-field member-form-wide"><label for="profile-bio">A little about you</label><textarea id="profile-bio" name="bio" rows="3" maxlength="800" required></textarea><small class="workspace-character-count" data-character-count-for="profile-bio">0 / 800 characters</small></div></div>
+										<div class="profile-avatar-settings"><div class="profile-avatar-preview" data-profile-avatar-preview><span data-profile-avatar-initials aria-hidden="true">?</span><img data-profile-avatar-image alt="" hidden /></div><div class="profile-avatar-controls"><strong>Profile picture</strong><p>Upload a PNG, JPEG, or WebP image up to 2 MiB, or use your Discord avatar.</p><div class="profile-avatar-actions"><label class="member-secondary-button profile-avatar-file-label" for="profile-avatar-file"><i class="fa-regular fa-image" aria-hidden="true"></i> Choose image</label><input id="profile-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" data-profile-avatar-file /><button class="member-secondary-button" type="button" data-profile-discord-connect><i class="fa-brands fa-discord" aria-hidden="true"></i> Connect Discord</button><button class="member-secondary-button" type="button" data-profile-avatar-use-discord hidden>Use Discord avatar</button><button class="member-secondary-button" type="button" data-profile-avatar-use-upload hidden>Use uploaded picture</button><button class="member-secondary-button" type="button" data-profile-avatar-remove hidden>Remove image</button><button class="member-secondary-button" type="button" data-profile-discord-disconnect hidden>Disconnect Discord</button></div><p class="member-workspace-status profile-avatar-status" data-profile-avatar-status role="status" aria-live="polite" hidden></p></div></div>
+										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-name">Name <span aria-hidden="true">*</span></label><input id="profile-name" name="name" maxlength="100" disabled /></div><div class="ideas-form-field"><label for="profile-role">Role</label><input id="profile-role" name="role" maxlength="80" disabled /></div><div class="ideas-form-field member-form-wide"><label for="profile-bio">A little about you</label><textarea id="profile-bio" name="bio" rows="2" maxlength="250" required></textarea><small class="workspace-character-count" data-character-count-for="profile-bio">0 / 250 characters</small></div></div>
 									</section>
 									<section class="workspace-settings-section" id="profile-links">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-link" aria-hidden="true"></i></span><div><h3>Social links</h3><p>Add up to four links. Paste a domain or URL; https:// is added automatically.</p></div></div>
@@ -163,13 +163,17 @@ export class OrganizationWorkspacePage extends BasePage {
 											<div><dt>Name</dt><dd data-settings-account-name>Loading account…</dd></div>
 											<div><dt>Email</dt><dd data-settings-account-email>Loading account…</dd></div>
 											<div><dt>Role</dt><dd data-settings-account-role>Loading account…</dd></div>
-											<div><dt>Account status</dt><dd>Active</dd></div>
+											<div><dt>Account status</dt><dd data-settings-account-status>Active</dd></div>
 										</dl>
 									</section>
 									<section class="workspace-settings-section workspace-account-deletion">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-trash-can" aria-hidden="true"></i></span><div><h3>Account deletion</h3><p>Request permanent removal of your account and associated profile information.</p></div></div>
-										<p>Deleting an account is permanent and may affect your access to organization resources. To protect your account, contact the team from the email address associated with your account so your identity and request can be verified.</p>
-										<a class="member-secondary-button" href="mailto:support@kyouroga.org?subject=Account%20deletion%20request"><i class="fa-regular fa-envelope" aria-hidden="true"></i> Request account deletion</a>
+										<p>Admin Staff will review your request. If approved, your account will be deleted after 24 hours. You can cancel the request at any time before then.</p>
+										<p class="member-workspace-status" data-account-deletion-status role="status" aria-live="polite" hidden></p>
+										<div class="workspace-account-deletion-actions">
+											<button class="member-danger-button" type="button" data-request-account-deletion><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Request account deletion</button>
+											<button class="member-secondary-button" type="button" data-cancel-account-deletion hidden>Cancel deletion request</button>
+										</div>
 									</section>
 								</section>
 								<section class="workspace-settings-content" data-settings-content="appearance" id="appearance" hidden>
@@ -216,6 +220,22 @@ export class OrganizationWorkspacePage extends BasePage {
 								</section>
 							</div>
 						</section>
+
+						<dialog class="workspace-remove-member-dialog" data-account-deletion-dialog aria-labelledby="account-deletion-dialog-title" aria-describedby="account-deletion-dialog-description">
+							<div class="workspace-remove-member-dialog-content">
+								<div class="workspace-remove-member-dialog-icon" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></div>
+								<div class="workspace-remove-member-dialog-copy">
+									<p class="member-workspace-eyebrow">Account deletion</p>
+									<h2 id="account-deletion-dialog-title" data-account-deletion-dialog-title>Request account deletion?</h2>
+									<p id="account-deletion-dialog-description" data-account-deletion-dialog-description>Admin Staff will review your request. If approved, your account will be deleted after 24 hours, and you can cancel before then.</p>
+								</div>
+								<p class="member-workspace-status" data-account-deletion-dialog-status role="status" aria-live="polite"></p>
+								<div class="workspace-remove-member-dialog-actions">
+									<button class="member-secondary-button" type="button" data-cancel-account-deletion-dialog>Go back</button>
+									<button class="member-danger-button" type="button" data-confirm-account-deletion><i class="fa-regular fa-trash-can" aria-hidden="true"></i><span>Send request</span></button>
+								</div>
+							</div>
+						</dialog>
 
 						<section class="workspace-panel workspace-management-panel" data-workspace-panel="management" hidden>
 							<div class="workspace-settings-heading"><div><p class="member-workspace-eyebrow">Organization</p><h2>Member management</h2><p>Manage member accounts, roles, and public profiles.</p></div></div>
@@ -265,6 +285,10 @@ export class OrganizationWorkspacePage extends BasePage {
 									<div class="member-profile-actions workspace-edit-member-actions"><span class="member-workspace-status" data-managed-profile-status role="status" aria-live="polite"></span><div class="workspace-edit-member-action-buttons"><button class="member-secondary-button workspace-remove-member" type="button" data-remove-member><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Remove member</button><button class="member-secondary-button" type="button" data-close-managed-member>Cancel</button><button class="member-primary-button" type="submit"><i class="fa-regular fa-floppy-disk" aria-hidden="true"></i><span>Save changes</span></button></div></div>
 									</form>
 								</dialog>
+							</section>
+							<section class="workspace-management-card workspace-deletion-requests" data-deletion-requests-card hidden>
+								<div class="workspace-management-card-heading"><div><p class="member-workspace-eyebrow">Account safety</p><h3>Account deletion requests</h3><p>Review member requests, schedule deletion, or act immediately.</p></div></div>
+								<div class="workspace-deletion-request-list" data-deletion-request-list aria-live="polite"><p>Loading deletion requests…</p></div>
 							</section>
 							<dialog class="workspace-add-member-dialog" data-add-member-dialog aria-labelledby="add-member-title" aria-describedby="add-member-description">
 								<div class="workspace-add-member-dialog-content">

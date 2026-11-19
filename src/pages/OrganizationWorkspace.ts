@@ -9,12 +9,33 @@ interface OrganizationMember {
 	bio: string;
 	profile_links: string[];
 	public_note: string;
+	avatar_url?: string | null;
+	discord_avatar_url?: string | null;
+	avatar_source?: string;
+	has_uploaded_avatar?: boolean;
+	discord_connected?: boolean;
+	has_discord_avatar?: boolean;
 	is_admin_staff: boolean;
 	is_public: boolean;
 }
 
 interface ApiMessage {
 	message?: string;
+}
+
+interface AccountDeletionRequest {
+	status: 'pending' | 'scheduled' | 'denied' | 'canceled' | 'completed';
+	requested_at: string;
+	reviewed_at: string | null;
+	scheduled_for: string | null;
+}
+
+interface ManagedAccountDeletionRequest extends AccountDeletionRequest {
+	id: string;
+	member_id: string;
+	name: string;
+	email: string;
+	role: string;
 }
 
 interface WorkspaceSecurityResponse {
@@ -45,6 +66,7 @@ function setStatus(element: HTMLElement | null, message: string, isError = false
 		return;
 	}
 	element.textContent = message;
+	element.hidden = message.length === 0;
 	if (isError) {
 		element.setAttribute('data-error', 'true');
 	} else {
@@ -53,7 +75,6 @@ function setStatus(element: HTMLElement | null, message: string, isError = false
 }
 
 export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: WorkspaceInboxController): void {
-	const authLoading = app.querySelector<HTMLElement>('[data-member-auth-loading]');
 	const login = app.querySelector<HTMLElement>('[data-member-login]');
 	const managementNav = app.querySelector<HTMLElement>('[data-management-nav]');
 	const dashboard = app.querySelector<HTMLElement>('[data-member-dashboard]');
@@ -61,11 +82,20 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const profileForm = app.querySelector<HTMLFormElement>('[data-member-profile-form]');
 	const loginStatus = app.querySelector<HTMLElement>('[data-member-login-status]');
 	const profileStatus = app.querySelector<HTMLElement>('[data-member-profile-status]');
+	const profileAvatarImage = app.querySelector<HTMLImageElement>('[data-profile-avatar-image]');
+	const profileAvatarInitials = app.querySelector<HTMLElement>('[data-profile-avatar-initials]');
+	const profileAvatarFile = app.querySelector<HTMLInputElement>('[data-profile-avatar-file]');
+	const profileAvatarStatus = app.querySelector<HTMLElement>('[data-profile-avatar-status]');
+	const profileDiscordConnectButton = app.querySelector<HTMLButtonElement>('[data-profile-discord-connect]');
+	const profileAvatarUseDiscordButton = app.querySelector<HTMLButtonElement>('[data-profile-avatar-use-discord]');
+	const profileAvatarUseUploadButton = app.querySelector<HTMLButtonElement>('[data-profile-avatar-use-upload]');
+	const profileAvatarRemoveButton = app.querySelector<HTMLButtonElement>('[data-profile-avatar-remove]');
+	const profileDiscordDisconnectButton = app.querySelector<HTMLButtonElement>('[data-profile-discord-disconnect]');
 	const accountName = app.querySelector<HTMLElement>('[data-member-account-name]');
 	const settingsAccountName = app.querySelector<HTMLElement>('[data-settings-account-name]');
 	const settingsAccountEmail = app.querySelector<HTMLElement>('[data-settings-account-email]');
 	const settingsAccountRole = app.querySelector<HTMLElement>('[data-settings-account-role]');
-	const settingsProfileHelp = app.querySelector<HTMLElement>('[data-settings-profile-help]');
+	const settingsAccountStatus = app.querySelector<HTMLElement>('[data-settings-account-status]');
 	const inboxStatus = app.querySelector<HTMLElement>('[data-inbox-status]');
 	const overviewMemberName = app.querySelector<HTMLElement>('[data-overview-member-name]');
 	const managedMemberSelect = app.querySelector<HTMLSelectElement>('[data-managed-member-select]');
@@ -73,6 +103,17 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const managedMemberHint = app.querySelector<HTMLElement>('[data-managed-member-hint]');
 	const managedMemberOptions = app.querySelector<HTMLElement>('[data-managed-member-options]');
 	const managedMembersEmpty = app.querySelector<HTMLElement>('[data-managed-members-empty]');
+	const accountDeletionStatus = app.querySelector<HTMLElement>('[data-account-deletion-status]');
+	const requestAccountDeletionButton = app.querySelector<HTMLButtonElement>('[data-request-account-deletion]');
+	const cancelAccountDeletionButton = app.querySelector<HTMLButtonElement>('[data-cancel-account-deletion]');
+	const accountDeletionDialog = app.querySelector<HTMLDialogElement>('[data-account-deletion-dialog]');
+	const accountDeletionDialogTitle = app.querySelector<HTMLElement>('[data-account-deletion-dialog-title]');
+	const accountDeletionDialogDescription = app.querySelector<HTMLElement>('[data-account-deletion-dialog-description]');
+	const accountDeletionDialogStatus = app.querySelector<HTMLElement>('[data-account-deletion-dialog-status]');
+	const confirmAccountDeletionButton = app.querySelector<HTMLButtonElement>('[data-confirm-account-deletion]');
+	const dismissAccountDeletionDialogButton = app.querySelector<HTMLButtonElement>('[data-cancel-account-deletion-dialog]');
+	const deletionRequestsCard = app.querySelector<HTMLElement>('[data-deletion-requests-card]');
+	const deletionRequestList = app.querySelector<HTMLElement>('[data-deletion-request-list]');
 	const managedMemberDialog = app.querySelector<HTMLDialogElement>('[data-managed-member-dialog]');
 	const managedMemberForm = app.querySelector<HTMLFormElement>('[data-managed-member-form]');
 	const managedRole = app.querySelector<HTMLSelectElement>('[data-managed-role-value]');
@@ -127,6 +168,10 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		return;
 	}
 	let currentMember: OrganizationMember | null = null;
+	let pendingAvatarSource = '';
+	let removeUploadedAvatar = false;
+	let stagedAvatarUploadKey: string | null = null;
+	let avatarPreviewObjectUrl: string | null = null;
 	let managedMembers: OrganizationMember[] = [];
 	const inactivityLimitMs = 24 * 60 * 60 * 1000;
 	const sessionRefreshIntervalMs = 5 * 60 * 1000;
@@ -135,15 +180,21 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	let lastSessionRefreshAt = 0;
 	let sessionActive = false;
 	let sessionRefreshInFlight = false;
-	const updateCharacterCount = (field: HTMLTextAreaElement): void => {
+	const normalizeProfileBio = (value: string): string => value.replace(/\s+/g, ' ').replace(/^ /, '');
+	const updateCharacterCount = (field: HTMLInputElement | HTMLTextAreaElement): void => {
 		const counter = app.querySelector<HTMLElement>(`[data-character-count-for="${field.id}"]`);
 		if (counter && field.maxLength > 0) {
 			counter.textContent = `${field.value.length} / ${field.maxLength} characters`;
 		}
 	};
-	app.querySelectorAll<HTMLTextAreaElement>('textarea[maxlength]').forEach((field) => {
+	app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[maxlength], textarea[maxlength]').forEach((field) => {
 		if (!app.querySelector(`[data-character-count-for="${field.id}"]`)) return;
-		field.addEventListener('input', () => updateCharacterCount(field));
+		field.addEventListener('input', () => {
+			if (field.id === 'profile-bio') {
+				field.value = normalizeProfileBio(field.value);
+			}
+			updateCharacterCount(field);
+		});
 		updateCharacterCount(field);
 	});
 
@@ -328,6 +379,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		sessions: '#security-sessions',
 		'security-log': '#security-log',
 	};
+	const settingsSidebar = app.querySelector<HTMLElement>('.workspace-settings-sidebar');
+	const settingsMenuToggle = app.querySelector<HTMLButtonElement>('.workspace-settings-menu-toggle');
+	const settingsMenuLabel = app.querySelector<HTMLElement>('[data-settings-menu-label]');
 	const settingsViews: SettingsView[] = ['profile', 'account', 'appearance', 'password', 'sessions', 'security-log'];
 	const isSettingsView = (view: string | undefined): view is SettingsView =>
 		view !== undefined && settingsViews.some((knownView) => knownView === view);
@@ -339,19 +393,26 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		app.querySelectorAll<HTMLElement>('[data-settings-content]').forEach((content) => {
 			content.hidden = content.dataset.settingsContent !== view;
 		});
-		if (settingsProfileHelp) settingsProfileHelp.hidden = view !== 'profile';
 		app.querySelectorAll<HTMLAnchorElement>('[data-settings-view]').forEach((link) => {
 			const isSelected = link.dataset.settingsView === view;
 			if (isSelected) {
 				link.setAttribute('aria-current', 'page');
+				if (settingsMenuLabel) settingsMenuLabel.textContent = link.textContent.trim();
 			} else {
 				link.removeAttribute('aria-current');
 			}
 		});
+		settingsSidebar?.classList.remove('is-settings-menu-open');
+		settingsMenuToggle?.setAttribute('aria-expanded', 'false');
 		if ((view === 'password' || view === 'sessions' || view === 'security-log') && !dashboard.hidden) {
 			void loadSecuritySettings();
 		}
 	};
+
+	settingsMenuToggle?.addEventListener('click', () => {
+		const isOpen = settingsSidebar?.classList.toggle('is-settings-menu-open') ?? false;
+		settingsMenuToggle.setAttribute('aria-expanded', String(isOpen));
+	});
 
 	app.querySelectorAll<HTMLAnchorElement>('[data-settings-view]').forEach((link) => {
 		link.addEventListener('click', (event) => {
@@ -472,13 +533,11 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		addMemberDialog?.close();
 		managedMemberDialog?.close();
 		removeMemberDialog?.close();
+		accountDeletionDialog?.close();
 		inbox.clear();
 		currentMember = null;
 		managedMembers = [];
 		loginForm?.reset();
-		if (authLoading) {
-			authLoading.hidden = true;
-		}
 		managementNav?.setAttribute('hidden', '');
 		addMemberForm?.setAttribute('hidden', '');
 		login.hidden = false;
@@ -536,8 +595,66 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		});
 	};
 
+	const setAvatarPreview = (url: string | null | undefined): void => {
+		if (!profileAvatarImage || !profileAvatarInitials) return;
+		if (url) {
+			profileAvatarImage.src = url;
+			profileAvatarImage.hidden = false;
+			profileAvatarInitials.hidden = true;
+		} else {
+			profileAvatarImage.removeAttribute('src');
+			profileAvatarImage.hidden = true;
+			profileAvatarInitials.hidden = false;
+		}
+	};
+
+	const syncAvatarControls = (): void => {
+		if (!currentMember) return;
+		const hasSelectedFile = Boolean(profileAvatarFile?.files?.length);
+		if (profileAvatarUseDiscordButton) {
+			profileAvatarUseDiscordButton.hidden = currentMember.discord_connected !== true
+				|| currentMember.has_discord_avatar !== true
+				|| pendingAvatarSource === 'discord';
+		}
+		if (profileAvatarUseUploadButton) {
+			profileAvatarUseUploadButton.hidden = (currentMember.has_uploaded_avatar !== true && !hasSelectedFile)
+				|| pendingAvatarSource === 'upload'
+				|| removeUploadedAvatar;
+		}
+		if (profileAvatarRemoveButton) {
+			profileAvatarRemoveButton.hidden = (currentMember.has_uploaded_avatar !== true && !hasSelectedFile)
+				|| removeUploadedAvatar;
+		}
+	};
+
 	const fillProfile = (profile: OrganizationMember): void => {
 		currentMember = profile;
+		pendingAvatarSource = profile.avatar_source || '';
+		removeUploadedAvatar = false;
+		stagedAvatarUploadKey = null;
+		if (avatarPreviewObjectUrl) {
+			URL.revokeObjectURL(avatarPreviewObjectUrl);
+			avatarPreviewObjectUrl = null;
+		}
+		if (profileAvatarFile) profileAvatarFile.value = '';
+		const initials = profile.name.trim().charAt(0).toUpperCase() || '?';
+		if (profileAvatarInitials) {
+			profileAvatarInitials.textContent = initials;
+		}
+		if (profileAvatarImage) {
+			profileAvatarImage.onerror = () => {
+				profileAvatarImage.hidden = true;
+				if (profileAvatarInitials) profileAvatarInitials.hidden = false;
+			};
+			profileAvatarImage.onload = () => {
+				profileAvatarImage.hidden = false;
+				if (profileAvatarInitials) profileAvatarInitials.hidden = true;
+			};
+			setAvatarPreview(profile.avatar_url);
+		}
+		if (profileDiscordConnectButton) profileDiscordConnectButton.hidden = profile.discord_connected === true;
+		if (profileDiscordDisconnectButton) profileDiscordDisconnectButton.hidden = profile.discord_connected !== true;
+		syncAvatarControls();
 		for (let index = 1; index <= 4; index += 1) {
 			const input = profileForm.elements.namedItem(`profile_link_${index}`);
 			if (input instanceof HTMLInputElement) input.value = '';
@@ -556,10 +673,10 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			}
 			const input = profileForm.elements.namedItem(fieldName);
 			if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
-				input.value = String(fieldValue);
+				input.value = fieldName === 'bio' ? normalizeProfileBio(String(fieldValue)) : String(fieldValue);
 			}
 		}
-		profileForm.querySelectorAll<HTMLTextAreaElement>('textarea[maxlength]').forEach(updateCharacterCount);
+		profileForm.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[maxlength], textarea[maxlength]').forEach(updateCharacterCount);
 		if (accountName) {
 			accountName.textContent = profile.name;
 		}
@@ -571,6 +688,65 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 		inbox.setCanViewIdeas(profile.role !== 'Contributor');
 		managementNav?.toggleAttribute('hidden', !(profile.role === 'Lead Developer' || profile.is_admin_staff));
+		if (deletionRequestsCard) deletionRequestsCard.hidden = profile.is_admin_staff !== true;
+	};
+
+	const loadAccountDeletionStatus = async (): Promise<void> => {
+		if (!accountDeletionStatus) return;
+		const response = await fetch('/api/member/account/deletion', { credentials: 'same-origin', cache: 'no-store' });
+		if (response.status === 401) {
+			app.dispatchEvent(new Event('workspace-session-expired'));
+			return;
+		}
+		if (!response.ok) {
+			throw new Error(await getApiMessage(response, 'Could not load your account deletion status.'));
+		}
+		const result = await response.json() as { deletion_request: AccountDeletionRequest | null };
+		const deletionRequest = result.deletion_request;
+		if (!deletionRequest) {
+			if (settingsAccountStatus) settingsAccountStatus.textContent = 'Active';
+			setStatus(accountDeletionStatus, '');
+			if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = false;
+			if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = true;
+			return;
+		}
+		switch (deletionRequest.status) {
+			case 'pending':
+				if (settingsAccountStatus) settingsAccountStatus.textContent = 'Deletion request under review';
+				setStatus(accountDeletionStatus, 'Your deletion request is waiting for Admin Staff review. You can cancel it at any time.');
+				if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = true;
+				if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = false;
+				break;
+			case 'scheduled':
+				if (settingsAccountStatus) settingsAccountStatus.textContent = 'Deletion scheduled';
+				setStatus(
+					accountDeletionStatus,
+					deletionRequest.scheduled_for
+						? `Your account is scheduled for deletion on ${formatSecurityDate(deletionRequest.scheduled_for)}. You can cancel before then.`
+						: 'Your account is scheduled for deletion. You can cancel before then.',
+				);
+				if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = true;
+				if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = false;
+				break;
+			case 'denied':
+				if (settingsAccountStatus) settingsAccountStatus.textContent = 'Active';
+				setStatus(accountDeletionStatus, 'Admin Staff denied your account deletion request. Your account remains active.');
+				if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = false;
+				if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = true;
+				break;
+			case 'canceled':
+				if (settingsAccountStatus) settingsAccountStatus.textContent = 'Active';
+				setStatus(accountDeletionStatus, 'Your account deletion request was canceled. Your account remains active.');
+				if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = false;
+				if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = true;
+				break;
+			case 'completed':
+				if (settingsAccountStatus) settingsAccountStatus.textContent = 'Deleted';
+				setStatus(accountDeletionStatus, 'This account has been deleted.');
+				if (requestAccountDeletionButton) requestAccountDeletionButton.hidden = true;
+				if (cancelAccountDeletionButton) cancelAccountDeletionButton.hidden = true;
+				break;
+		}
 	};
 
 	const loadProfile = async (): Promise<void> => {
@@ -584,29 +760,197 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 		const profileResponse = await response.json() as { profile: OrganizationMember };
 		fillProfile(profileResponse.profile);
-		if (authLoading) {
-			authLoading.hidden = true;
-		}
 		login.hidden = true;
 		dashboard.hidden = false;
 		startSessionActivityTracking();
+		await loadAccountDeletionStatus().catch((error: unknown) => {
+			setStatus(accountDeletionStatus, error instanceof Error ? error.message : 'Could not load your account deletion status.', true);
+		});
 		const currentPath = window.location.pathname.replace(/\/+$/, '');
 		showSection(currentPath === '/workspace/settings' ? 'profile' : currentPath === '/workspace/account' ? 'account' : currentPath === '/workspace/inbox' ? 'inbox' : currentPath === '/workspace/management' ? 'management' : 'overview');
 		setStatus(profileStatus, '');
 		setStatus(inboxStatus, '');
+		const avatarResult = new URLSearchParams(window.location.search).get('avatar');
+		if (avatarResult) {
+			const messages: Record<string, string> = {
+				connected: 'Your Discord account is connected.',
+				canceled: 'Discord connection was canceled.',
+				error: 'Discord could not be connected. Please try again.',
+			};
+			setStatus(profileAvatarStatus, messages[avatarResult] || '');
+			window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+		}
 	};
 
-	app.addEventListener('click', (event) => {
-		const target = event.target;
-		if (target instanceof Element) {
-			const button = target.closest<HTMLButtonElement>('[data-workspace-overview-idea]');
-			if (button) {
-				window.location.assign(`/workspace/inbox?idea=${encodeURIComponent(button.dataset.workspaceOverviewIdea || '')}`);
-				return;
+	const updateAvatarSelection = async (path: string, method: 'POST' | 'DELETE', successMessage: string): Promise<void> => {
+		const response = await fetch(path, {
+			method,
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json' },
+			body: method === 'POST' ? '{}' : undefined,
+		});
+		if (response.status === 401) {
+			app.dispatchEvent(new Event('workspace-session-expired'));
+			throw new Error('Please sign in again to update your profile picture.');
+		}
+		if (!response.ok) {
+			throw new Error(await getApiMessage(response, 'Profile picture settings could not be updated.'));
+		}
+		await loadProfile();
+		setStatus(profileAvatarStatus, successMessage);
+	};
+
+	const discardStagedAvatarUpload = async (): Promise<void> => {
+		if (!stagedAvatarUploadKey) return;
+		const response = await fetch('/api/member/profile/avatar/staged', {
+			method: 'DELETE',
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ avatar_upload_key: stagedAvatarUploadKey }),
+		});
+		if (response.status === 401) {
+			app.dispatchEvent(new Event('workspace-session-expired'));
+			throw new Error('Please sign in again to update your profile picture.');
+		}
+		if (!response.ok) {
+			throw new Error(await getApiMessage(response, 'The pending profile picture could not be discarded.'));
+		}
+		stagedAvatarUploadKey = null;
+	};
+
+	const clearSelectedAvatarFile = (): void => {
+		if (avatarPreviewObjectUrl) {
+			URL.revokeObjectURL(avatarPreviewObjectUrl);
+			avatarPreviewObjectUrl = null;
+		}
+		if (profileAvatarFile) profileAvatarFile.value = '';
+	};
+
+	const getAvatarPreviewForSource = (source: string): string | null => {
+		if (source === 'upload' && currentMember?.has_uploaded_avatar) {
+			return '/api/member/profile/avatar/uploaded';
+		}
+		if (source === 'discord') {
+			return currentMember?.discord_avatar_url || null;
+		}
+		return null;
+	};
+
+	profileAvatarFile?.addEventListener('change', async () => {
+		const file = profileAvatarFile?.files?.[0];
+		if (!file) return;
+		try {
+			await discardStagedAvatarUpload();
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Could not discard the previous image.', true);
+			return;
+		}
+		if (avatarPreviewObjectUrl) {
+			URL.revokeObjectURL(avatarPreviewObjectUrl);
+			avatarPreviewObjectUrl = null;
+		}
+		if (file.size > 2 * 1024 * 1024) {
+			setStatus(profileAvatarStatus, 'Choose an image smaller than 2 MiB.', true);
+			profileAvatarFile.value = '';
+			pendingAvatarSource = currentMember?.avatar_source || '';
+			setAvatarPreview(getAvatarPreviewForSource(pendingAvatarSource));
+			syncAvatarControls();
+			return;
+		}
+		if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+			setStatus(profileAvatarStatus, 'Choose a PNG, JPEG, or WebP image.', true);
+			profileAvatarFile.value = '';
+			pendingAvatarSource = currentMember?.avatar_source || '';
+			setAvatarPreview(getAvatarPreviewForSource(pendingAvatarSource));
+			syncAvatarControls();
+			return;
+		}
+		avatarPreviewObjectUrl = URL.createObjectURL(file);
+		pendingAvatarSource = 'upload';
+		removeUploadedAvatar = false;
+		setAvatarPreview(avatarPreviewObjectUrl);
+		syncAvatarControls();
+		setStatus(profileAvatarStatus, 'Image selected. Click Save profile to apply it.');
+	});
+
+	profileDiscordConnectButton?.addEventListener('click', async () => {
+		profileDiscordConnectButton.disabled = true;
+		setStatus(profileAvatarStatus, '');
+		try {
+			const response = await fetch('/api/member/profile/discord/connect', {
+				method: 'POST',
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}',
+			});
+			if (response.status === 401) {
+				app.dispatchEvent(new Event('workspace-session-expired'));
+				throw new Error('Please sign in again to connect Discord.');
 			}
-			if (target.closest('[data-workspace-overview-email]')) {
-				window.location.assign('/workspace/inbox?type=email');
+			if (!response.ok) {
+				throw new Error(await getApiMessage(response, 'Discord connection could not be started.'));
 			}
+			const result = await response.json() as { authorization_url?: unknown };
+			if (typeof result.authorization_url !== 'string'
+				|| new URL(result.authorization_url).origin !== 'https://discord.com') {
+				throw new Error('Discord connection returned an invalid authorization address.');
+			}
+			window.location.assign(result.authorization_url);
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Discord connection could not be started.', true);
+			profileDiscordConnectButton.disabled = false;
+		}
+	});
+
+	profileAvatarUseDiscordButton?.addEventListener('click', async () => {
+		try {
+			await discardStagedAvatarUpload();
+			clearSelectedAvatarFile();
+			removeUploadedAvatar = false;
+			pendingAvatarSource = 'discord';
+			setAvatarPreview(getAvatarPreviewForSource(pendingAvatarSource));
+			syncAvatarControls();
+			setStatus(profileAvatarStatus, 'Discord image selected. Click Save profile to apply it.');
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Could not select your Discord image.', true);
+		}
+	});
+
+	profileAvatarUseUploadButton?.addEventListener('click', async () => {
+		try {
+			await discardStagedAvatarUpload();
+			clearSelectedAvatarFile();
+			removeUploadedAvatar = false;
+			pendingAvatarSource = 'upload';
+			setAvatarPreview(getAvatarPreviewForSource(pendingAvatarSource));
+			syncAvatarControls();
+			setStatus(profileAvatarStatus, 'Uploaded image selected. Click Save profile to apply it.');
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Could not select your uploaded image.', true);
+		}
+	});
+
+	profileAvatarRemoveButton?.addEventListener('click', async () => {
+		try {
+			await discardStagedAvatarUpload();
+			clearSelectedAvatarFile();
+			removeUploadedAvatar = currentMember?.has_uploaded_avatar === true;
+			if (pendingAvatarSource === 'upload') {
+				pendingAvatarSource = currentMember?.discord_connected ? 'discord' : '';
+			}
+			setAvatarPreview(getAvatarPreviewForSource(pendingAvatarSource));
+			syncAvatarControls();
+			setStatus(profileAvatarStatus, 'Image removal selected. Click Save profile to apply it.');
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Could not select image removal.', true);
+		}
+	});
+
+	profileDiscordDisconnectButton?.addEventListener('click', async () => {
+		try {
+			await updateAvatarSelection('/api/member/profile/discord', 'DELETE', 'Discord account disconnected.');
+		} catch (error) {
+			setStatus(profileAvatarStatus, error instanceof Error ? error.message : 'Could not disconnect Discord.', true);
 		}
 	});
 
@@ -764,6 +1108,8 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (removeMemberButton) removeMemberButton.hidden = !canRemove;
 		const saveButton = managedMemberForm?.querySelector<HTMLButtonElement>('button[type="submit"]');
 		if (saveButton) saveButton.hidden = !canEdit;
+		const memberActions = managedMemberForm?.querySelector<HTMLElement>('.workspace-edit-member-actions');
+		if (memberActions) memberActions.dataset.readOnly = String(!canEdit);
 		setStatus(
 			managedProfileStatus,
 			canEdit ? '' : 'You can view this Lead Developer account, but only Admin Staff can edit or remove it.',
@@ -890,6 +1236,187 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				: '',
 		);
 	};
+
+	const loadManagedDeletionRequests = async (): Promise<void> => {
+		if (!deletionRequestsCard || !deletionRequestList || currentMember?.is_admin_staff !== true) return;
+		const response = await fetch('/api/member/management/deletion-requests', {
+			credentials: 'same-origin',
+			cache: 'no-store',
+		});
+		if (response.status === 401) {
+			app.dispatchEvent(new Event('workspace-session-expired'));
+			return;
+		}
+		if (!response.ok) {
+			throw new Error(await getApiMessage(response, 'Could not load account deletion requests.'));
+		}
+		const result = await response.json() as { requests: ManagedAccountDeletionRequest[] };
+		if (result.requests.length === 0) {
+			const empty = document.createElement('p');
+			empty.textContent = 'There are no active account deletion requests.';
+			deletionRequestList.replaceChildren(empty);
+			return;
+		}
+		deletionRequestList.replaceChildren(...result.requests.map((deletionRequest) => {
+			const item = document.createElement('article');
+			item.className = 'workspace-deletion-request';
+			const details = document.createElement('div');
+			details.className = 'workspace-deletion-request-details';
+			const name = document.createElement('strong');
+			name.textContent = `${deletionRequest.name} · ${deletionRequest.role}`;
+			const email = document.createElement('small');
+			email.textContent = deletionRequest.email;
+			const timing = document.createElement('small');
+			timing.textContent = deletionRequest.status === 'scheduled' && deletionRequest.scheduled_for
+				? `Approved ${deletionRequest.reviewed_at ? formatSecurityDate(deletionRequest.reviewed_at) : ''} · Scheduled for ${formatSecurityDate(deletionRequest.scheduled_for)}`
+				: `Requested ${formatSecurityDate(deletionRequest.requested_at)}`;
+			details.append(name, email, timing);
+			const actions = document.createElement('div');
+			actions.className = 'workspace-deletion-request-actions';
+			if (deletionRequest.status === 'pending') {
+				actions.append(
+					createDeletionRequestAction(deletionRequest.id, 'approve', 'Approve', 'member-primary-button'),
+					createDeletionRequestAction(deletionRequest.id, 'deny', 'Deny', 'member-secondary-button'),
+				);
+			} else {
+				actions.append(
+					createDeletionRequestAction(deletionRequest.id, 'cancel', 'Cancel request', 'member-secondary-button'),
+					createDeletionRequestAction(deletionRequest.id, 'delete_now', 'Delete immediately', 'member-danger-button'),
+				);
+			}
+			item.append(details, actions);
+			return item;
+		}));
+	};
+
+	const createDeletionRequestAction = (
+		requestId: string,
+		action: 'approve' | 'deny' | 'cancel' | 'delete_now',
+		label: string,
+		className: string,
+	): HTMLButtonElement => {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = className;
+		button.dataset.deletionRequestId = requestId;
+		button.dataset.deletionRequestAction = action;
+		button.textContent = label;
+		return button;
+	};
+
+	let accountDeletionAction: 'request' | 'cancel' | null = null;
+	const openAccountDeletionDialog = (action: 'request' | 'cancel'): void => {
+		if (!accountDeletionDialog || accountDeletionDialog.open) return;
+		accountDeletionAction = action;
+		if (accountDeletionDialogTitle) {
+			accountDeletionDialogTitle.textContent = action === 'request'
+				? 'Request account deletion?'
+				: 'Cancel deletion request?';
+		}
+		if (accountDeletionDialogDescription) {
+			accountDeletionDialogDescription.textContent = action === 'request'
+				? 'Admin Staff will review your request. If approved, your account will be deleted after 24 hours, and you can cancel before then.'
+				: 'Your account will stay active, and Admin Staff will no longer process this deletion request.';
+		}
+		const confirmLabel = confirmAccountDeletionButton?.querySelector('span');
+		if (confirmLabel) {
+			confirmLabel.textContent = action === 'request' ? 'Send request' : 'Cancel deletion';
+		}
+		if (accountDeletionDialogStatus) setStatus(accountDeletionDialogStatus, '');
+		accountDeletionDialog.showModal();
+		document.documentElement.classList.add('workspace-modal-open');
+		document.body.classList.add('workspace-modal-open');
+		confirmAccountDeletionButton?.focus();
+	};
+
+	const closeAccountDeletionDialog = (): void => accountDeletionDialog?.close();
+	accountDeletionDialog?.addEventListener('close', () => {
+		accountDeletionAction = null;
+		if (app.querySelector('dialog[open]') === null) {
+			document.documentElement.classList.remove('workspace-modal-open');
+			document.body.classList.remove('workspace-modal-open');
+		}
+	});
+	accountDeletionDialog?.addEventListener('click', (event) => {
+		if (event.target === accountDeletionDialog) closeAccountDeletionDialog();
+	});
+	requestAccountDeletionButton?.addEventListener('click', () => openAccountDeletionDialog('request'));
+	cancelAccountDeletionButton?.addEventListener('click', () => openAccountDeletionDialog('cancel'));
+	dismissAccountDeletionDialogButton?.addEventListener('click', closeAccountDeletionDialog);
+	confirmAccountDeletionButton?.addEventListener('click', async () => {
+		if (!accountDeletionAction || !confirmAccountDeletionButton) return;
+		const action = accountDeletionAction;
+		confirmAccountDeletionButton.disabled = true;
+		setStatus(accountDeletionDialogStatus, '');
+		try {
+			const response = await fetch('/api/member/account/deletion', {
+				method: action === 'request' ? 'POST' : 'DELETE',
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}',
+			});
+			if (!response.ok) {
+				throw new Error(await getApiMessage(
+					response,
+					action === 'request' ? 'Could not submit your account deletion request.' : 'Could not cancel your account deletion request.',
+				));
+			}
+			const result = await response.json() as ApiMessage;
+			closeAccountDeletionDialog();
+			await loadAccountDeletionStatus();
+			setStatus(
+				accountDeletionStatus,
+				result.message || (action === 'request'
+					? 'Your request has been sent to Admin Staff for review.'
+					: 'Your account deletion request has been canceled.'),
+			);
+			await loadManagedDeletionRequests().catch((error: unknown) => {
+				setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh account deletion requests.', true);
+			});
+		} catch (error) {
+			setStatus(
+				accountDeletionDialogStatus,
+				error instanceof Error ? error.message : 'Could not update your account deletion request.',
+				true,
+			);
+		} finally {
+			confirmAccountDeletionButton.disabled = false;
+		}
+	});
+
+	deletionRequestList?.addEventListener('click', async (event) => {
+		if (!(event.target instanceof Element)) return;
+		const button = event.target.closest<HTMLButtonElement>('[data-deletion-request-action]');
+		const requestId = button?.dataset.deletionRequestId;
+		const action = button?.dataset.deletionRequestAction;
+		if (!button || !requestId
+			|| (action !== 'approve' && action !== 'deny' && action !== 'cancel' && action !== 'delete_now')) return;
+		if (action === 'delete_now'
+			&& !window.confirm('Delete this account immediately? The member will lose access and cannot cancel this action.')) return;
+		button.disabled = true;
+		setStatus(managementStatus, '');
+		try {
+			const response = await fetch(`/api/member/management/deletion-requests/${encodeURIComponent(requestId)}`, {
+				method: 'POST',
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action }),
+			});
+			if (!response.ok) {
+				throw new Error(await getApiMessage(response, 'Could not update this account deletion request.'));
+			}
+			const result = await response.json() as ApiMessage;
+			setStatus(managementStatus, result.message || 'The account deletion request has been updated.');
+			await loadManagedDeletionRequests();
+			if (action === 'delete_now') {
+				await loadManagedMembers();
+				await loadAccountDeletionStatus();
+			}
+		} catch (error) {
+			setStatus(managementStatus, error instanceof Error ? error.message : 'Could not update this account deletion request.', true);
+			button.disabled = false;
+		}
+	});
 
 	managedMemberSelect?.addEventListener('change', () => {
 		const member = managedMembers.find((entry) => entry.id === managedMemberSelect.value);
@@ -1346,8 +1873,108 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				setStatus(managementStatus, error instanceof Error ? error.message : 'Could not load organization members.', true);
 			}));
 		}
+		if (currentMember?.is_admin_staff) {
+			tasks.push(loadManagedDeletionRequests().catch((error: unknown) => {
+				setStatus(managementStatus, error instanceof Error ? error.message : 'Could not load account deletion requests.', true);
+			}));
+		}
 		await Promise.all(tasks);
 	};
+
+	let activeSectionRefresh: Promise<void> | null = null;
+	const refreshActiveWorkspaceSection = async (): Promise<void> => {
+		if (!dashboard || dashboard.hidden || activeSectionRefresh) return activeSectionRefresh || Promise.resolve();
+		const path = window.location.pathname.replace(/\/+$/, '') || '/workspace';
+		const tasks: Promise<void>[] = [];
+		if (path === '/workspace/inbox' || path === '/workspace') {
+			tasks.push(loadInbox().catch((error: unknown) => {
+				setStatus(inboxStatus, error instanceof Error ? error.message : 'Could not refresh your inbox.', true);
+			}));
+			tasks.push(loadAnnouncements().catch((error: unknown) => {
+				setStatus(inboxStatus, error instanceof Error ? error.message : 'Could not refresh organization emails.', true);
+			}));
+		}
+		if (path === '/workspace/management') {
+			if (currentMember && (currentMember.role === 'Lead Developer' || currentMember.is_admin_staff)) {
+				tasks.push(loadManagedMembers().catch((error: unknown) => {
+					setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh organization members.', true);
+				}));
+			}
+			if (currentMember?.is_admin_staff) {
+				tasks.push(loadManagedDeletionRequests().catch((error: unknown) => {
+					setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh account deletion requests.', true);
+				}));
+			}
+		}
+		activeSectionRefresh = Promise.all(tasks).then(() => undefined);
+		try {
+			await activeSectionRefresh;
+		} finally {
+			activeSectionRefresh = null;
+		}
+	};
+
+	const sectionForWorkspacePath = (path: string): string => {
+		switch (path) {
+			case '/workspace/inbox':
+				return 'inbox';
+			case '/workspace/management':
+				return 'management';
+			case '/workspace/settings':
+			case '/workspace/account':
+				return 'profile';
+			default:
+				return 'overview';
+		}
+	};
+
+	const navigateWithinWorkspace = (url: URL): void => {
+		window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+		showSection(sectionForWorkspacePath(url.pathname.replace(/\/+$/, '') || '/workspace'));
+		void refreshActiveWorkspaceSection();
+	};
+
+	app.addEventListener('click', (event) => {
+		if (!(event.target instanceof Element)) return;
+		const overviewIdea = event.target.closest<HTMLButtonElement>('[data-workspace-overview-idea]');
+		const overviewEmail = event.target.closest<HTMLElement>('[data-workspace-overview-email]');
+		if (overviewIdea) {
+			const url = new URL('/workspace/inbox', window.location.origin);
+			url.searchParams.set('idea', overviewIdea.dataset.workspaceOverviewIdea || '');
+			navigateWithinWorkspace(url);
+			return;
+		}
+		if (overviewEmail) {
+			const url = new URL('/workspace/inbox?type=email', window.location.origin);
+			navigateWithinWorkspace(url);
+			return;
+		}
+		const link = event.target.closest<HTMLAnchorElement>('a[href]');
+		if (!link || event.defaultPrevented || event.button !== 0
+			|| event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
+			|| (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+		const url = new URL(link.href, window.location.href);
+		if (url.origin !== window.location.origin || !/^\/workspace(?:\/|$)/.test(url.pathname)) return;
+		event.preventDefault();
+		navigateWithinWorkspace(url);
+	});
+
+	window.addEventListener('popstate', () => {
+		const path = window.location.pathname.replace(/\/+$/, '') || '/workspace';
+		showSection(sectionForWorkspacePath(path));
+		void refreshActiveWorkspaceSection();
+	});
+
+	window.setInterval(() => {
+		if (document.visibilityState === 'visible') {
+			void refreshActiveWorkspaceSection();
+		}
+	}, 30_000);
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible') {
+			void refreshActiveWorkspaceSection();
+		}
+	});
 
 	loginForm.addEventListener('submit', async (event) => {
 		event.preventDefault();
@@ -1406,23 +2033,56 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			bio: String(formData.get('bio') || ''),
 			profile_links: profileLinks.filter((link): link is string => Boolean(link)),
 			public_note: String(formData.get('public_note') || ''),
+			avatar_source: pendingAvatarSource,
+			remove_uploaded_avatar: removeUploadedAvatar,
 		};
 		setStatus(profileStatus, '');
 		if (submitButton) {
 			submitButton.disabled = true;
 		}
 		try {
+			let avatarUploadKey = stagedAvatarUploadKey;
+			const selectedAvatarFile = profileAvatarFile?.files?.[0];
+			if (selectedAvatarFile && !avatarUploadKey) {
+				const uploadResponse = await fetch('/api/member/profile/avatar/upload', {
+					method: 'PUT',
+					credentials: 'same-origin',
+					headers: { 'Content-Type': selectedAvatarFile.type },
+					body: selectedAvatarFile,
+				});
+				if (uploadResponse.status === 401) {
+					app.dispatchEvent(new Event('workspace-session-expired'));
+					throw new Error('Please sign in again to upload a profile picture.');
+				}
+				if (!uploadResponse.ok) {
+					throw new Error(await getApiMessage(uploadResponse, 'Profile picture could not be uploaded.'));
+				}
+				const uploadResult = await uploadResponse.json() as { avatar_upload_key?: unknown };
+				if (typeof uploadResult.avatar_upload_key !== 'string') {
+					throw new Error('Profile picture upload did not return a valid save token.');
+				}
+				avatarUploadKey = uploadResult.avatar_upload_key;
+				stagedAvatarUploadKey = avatarUploadKey;
+			}
 			const response = await fetch('/api/member/profile', {
 				method: 'PUT',
 				credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(profileChanges),
+				body: JSON.stringify({
+					...profileChanges,
+					...(avatarUploadKey ? { avatar_upload_key: avatarUploadKey } : {}),
+				}),
 			});
+			if (response.status === 401) {
+				app.dispatchEvent(new Event('workspace-session-expired'));
+				throw new Error('Please sign in again to save your profile.');
+			}
 			if (!response.ok) {
 				throw new Error(await getApiMessage(response, 'Could not save your profile.'));
 			}
 			const saveResponse = await response.json() as { profile: OrganizationMember; message: string };
 			fillProfile(saveResponse.profile);
+			setStatus(profileAvatarStatus, '');
 			setStatus(profileStatus, saveResponse.message || 'Your profile has been saved.');
 		} catch (error) {
 			setStatus(profileStatus, error instanceof Error ? error.message : 'Could not save your profile.', true);

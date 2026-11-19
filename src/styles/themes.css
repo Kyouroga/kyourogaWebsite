@@ -35,6 +35,8 @@
 	--shadow: rgba(17, 45, 77, 0.12);
 	--hero: #0868d8;
 	--hero-dot: rgba(0, 32, 104, .18);
+	--community-callout-background: linear-gradient(125deg, #1764c7 0%, #2f83d9 58%, #55a0e6 100%);
+	--community-callout-shadow: rgba(23, 100, 199, .16);
 }
 
 :root[data-theme='dark'] {
@@ -58,6 +60,8 @@
 	--shadow: rgba(0, 0, 0, 0.24);
 	--hero: #123b70;
 	--hero-dot: rgba(126, 177, 235, .12);
+	--community-callout-background: linear-gradient(125deg, #091827 0%, #123b70 62%, #1b527f 100%);
+	--community-callout-shadow: rgba(0, 0, 0, .34);
 }
 
 :root.accessibility-high-contrast {
