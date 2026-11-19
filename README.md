@@ -138,9 +138,9 @@ npm run build
 
 ## Deploy to Cloudflare
 
-This project is configured as a **Cloudflare Worker with static assets and a
-D1 database**. The Worker handles the Ideas API and organization workspace. A
-static-only Cloudflare Pages deployment will not run those APIs.
+This project is configured as a **Cloudflare Worker with static assets, a D1
+database, and an R2 bucket**. The Worker handles the Ideas API and organization
+workspace. A static-only Cloudflare Pages deployment will not run those APIs.
 
 ### 1. Sign in to Cloudflare
 
@@ -168,12 +168,44 @@ npx wrangler d1 migrations apply kyouroga-idea-submissions --remote
 
 The migrations create the tables used for ideas, organization member accounts
 and profiles, login sessions, replies, per-member idea read status, profile
-links, private announcement inboxes, and account-security activity. The
+links, private announcement inboxes, account-security activity, profile
+pictures, and short-lived Discord OAuth states. The
 workspace migration transfers existing lead developer accounts and their
 replies into the organization member tables, then removes the separate lead
 developer tables.
 
-### 3. Configure email delivery
+### 3. Configure member profile pictures
+
+Create the private R2 bucket configured in `wrangler.jsonc`:
+
+```sh
+npx wrangler r2 bucket create kyouroga-member-avatars
+```
+
+Profile picture uploads are limited to 2 MiB and accepted image types are PNG,
+JPEG, and WebP. The Worker serves uploaded images through authenticated or
+public-profile routes; do not enable public bucket access.
+
+To enable Discord avatars, create a Discord Developer Application and add this
+redirect URL to its OAuth2 redirects:
+
+```text
+https://<your-site-domain>/api/member/profile/discord/callback
+```
+
+Configure the application Client ID and Client Secret as Worker secrets. The
+Client ID is not a password, but keeping both in secrets lets the same setup
+work across environments:
+
+```sh
+npx wrangler secret put DISCORD_CLIENT_ID
+npx wrangler secret put DISCORD_CLIENT_SECRET
+```
+
+The OAuth flow requests only the `identify` scope and does not retain Discord
+access tokens.
+
+### 4. Configure email delivery
 
 Verify a sender address or domain in Resend. Then, from the project directory,
 set the following Worker secrets. Wrangler will prompt for each value:
@@ -189,7 +221,7 @@ Use the Resend API key for `RESEND_API_KEY`, a Resend-verified sender for
 and the mailbox that should receive replies for `IDEA_REPLY_TO` (currently
 `support@kyouroga.org`).
 
-### 4. Build and deploy the Worker
+### 5. Build and deploy the Worker
 
 ```sh
 npm run build
@@ -242,7 +274,10 @@ and signs out existing sessions.
 
 ## Security notes
 
-- Idea submissions are limited to five per IP address per minute.
+- Idea submissions are limited to two per client IP address per UTC day, so
+  using incognito or clearing browser data does not reset the limit. D1 stores a
+  SHA-256 hash of the IP for this check and removes expired counters after
+  30 days.
 - Workspace sign-ins are rate-limited by both IP address and account.
 - Replies are rate-limited.
 - Workspace sessions use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie and
