@@ -460,7 +460,7 @@ async function getOrganizationMemberUploadedAvatar(request: Request, env: Worker
 async function getPublicOrganizationMembers(env: WorkerEnvironment): Promise<Response> {
 	try {
 		const profileQuery = await env.IDEAS_DB.prepare(
-			'SELECT id, name, role, bio, profile_links, public_note, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, updated_at FROM organization_members WHERE is_active = 1 AND is_public = 1 ORDER BY name COLLATE NOCASE',
+			'SELECT id, name, role, bio, profile_links, public_note, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, updated_at FROM organization_members WHERE is_active = 1 AND is_public = 1 ORDER BY CASE LOWER(role) WHEN \'lead developer\' THEN 0 WHEN \'developer\' THEN 1 WHEN \'collaborator\' THEN 2 WHEN \'contributor\' THEN 3 ELSE 4 END, name COLLATE NOCASE',
 		).all<StoredPublicOrganizationMember>();
 		return jsonResponse({ members: profileQuery.results.map((profile) => ({
 			name: profile.name,

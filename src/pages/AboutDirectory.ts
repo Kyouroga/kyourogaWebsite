@@ -9,6 +9,22 @@ interface PublicMember {
 	avatar_url?: string | null;
 }
 
+const MEMBER_ROLE_RANK: Readonly<Record<string, number>> = {
+	'lead developer': 0,
+	'developer': 1,
+	'collaborator': 2,
+	'contributor': 3,
+};
+
+function getMemberRoleRank(role: string): number {
+	return MEMBER_ROLE_RANK[role.trim().toLowerCase()] ?? 4;
+}
+
+function compareMembers(a: PublicMember, b: PublicMember): number {
+	const roleDifference = getMemberRoleRank(a.role) - getMemberRoleRank(b.role);
+	return roleDifference || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+}
+
 function createText<K extends keyof HTMLElementTagNameMap>(
 	tag: K,
 	className: string,
@@ -42,6 +58,8 @@ function addProfileLink(links: HTMLElement, value: string): void {
 function renderMember(member: PublicMember): HTMLElement {
 	const card = document.createElement('article');
 	card.className = 'about-member-card';
+	card.dataset.memberRoleRank = String(getMemberRoleRank(member.role));
+	card.dataset.memberRole = member.role.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 	if (member.public_note) {
 		const note = document.createElement('blockquote');
@@ -113,7 +131,9 @@ function renderMember(member: PublicMember): HTMLElement {
 		placeholder.className = 'about-member-links-empty';
 		placeholder.append(
 			createText('i', 'fa-solid fa-link', ''),
-			createText('span', '', 'Profile links coming soon'),
+			createText('span', 'about-member-links-empty-line', ''),
+			createText('span', 'about-member-links-empty-line', ''),
+			createText('span', 'about-member-links-empty-dot', ''),
 		);
 		placeholder.firstElementChild?.setAttribute('aria-hidden', 'true');
 		links.append(placeholder);
@@ -137,7 +157,8 @@ export async function initializeAboutDirectory(app: HTMLDivElement): Promise<voi
 		if (!Array.isArray(directoryResponse.members)) {
 			throw new Error('Member profiles could not be loaded. Please try again later.');
 		}
-		grid.replaceChildren(...directoryResponse.members.map(renderMember));
+		const orderedMembers = [...directoryResponse.members].sort(compareMembers);
+		grid.replaceChildren(...orderedMembers.map(renderMember));
 		const syncBioHeights = (): void => {
 			const bios = [...grid.querySelectorAll<HTMLElement>('.about-member-bio')];
 			for (const bio of bios) {
