@@ -23,6 +23,23 @@ interface ApiMessage {
 	message?: string;
 }
 
+interface BlogPost {
+	id: string;
+	author_id: string;
+	author_name: string;
+	title: string;
+	slug: string;
+	excerpt: string;
+	content_html: string;
+	category: string;
+	tags: string[];
+	cover_image_url: string | null;
+	status: 'draft' | 'pending_review' | 'changes_requested' | 'published' | 'archived';
+	published_at: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
 interface AccountDeletionRequest {
 	status: 'pending' | 'scheduled' | 'denied' | 'canceled' | 'completed';
 	requested_at: string;
@@ -77,6 +94,11 @@ function setStatus(element: HTMLElement | null, message: string, isError = false
 export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: WorkspaceInboxController): void {
 	const login = app.querySelector<HTMLElement>('[data-member-login]');
 	const managementNav = app.querySelector<HTMLElement>('[data-management-nav]');
+	const workspaceNavigation = app.querySelector<HTMLElement>('[data-workspace-nav]');
+	const workspaceShell = app.querySelector<HTMLElement>('[data-member-dashboard]');
+	const sidebarCollapseButton = app.querySelector<HTMLButtonElement>('[data-workspace-nav-collapse]');
+	const mobileNavigationToggle = app.querySelector<HTMLButtonElement>('[data-workspace-mobile-nav-toggle]');
+	const mobileNavigationClose = app.querySelector<HTMLButtonElement>('[data-workspace-mobile-nav-close]');
 	const dashboard = app.querySelector<HTMLElement>('[data-member-dashboard]');
 	const loginForm = app.querySelector<HTMLFormElement>('[data-member-login-form]');
 	const profileForm = app.querySelector<HTMLFormElement>('[data-member-profile-form]');
@@ -167,12 +189,17 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	if (!login || !dashboard || !loginForm || !profileForm) {
 		return;
 	}
+	// This state follows the signed-in user and controls which profile and management features are shown.
 	let currentMember: OrganizationMember | null = null;
+	const newBlogButton = app.querySelector<HTMLButtonElement>('[data-blog-new]');
+	if (newBlogButton) newBlogButton.hidden = true;
+	let pendingDeletionRequestCount = 0;
 	let pendingAvatarSource = '';
 	let removeUploadedAvatar = false;
 	let stagedAvatarUploadKey: string | null = null;
 	let avatarPreviewObjectUrl: string | null = null;
 	let managedMembers: OrganizationMember[] = [];
+	// Keep an activity timer locally while the server also checks and refreshes the real session.
 	const inactivityLimitMs = 24 * 60 * 60 * 1000;
 	const sessionRefreshIntervalMs = 5 * 60 * 1000;
 	let inactivityTimeout: number | undefined;
@@ -371,23 +398,80 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 	}
 
-	const settingsViewHashes: Record<SettingsView, string> = {
-		profile: '#profile-details',
-		account: '#account',
-		appearance: '#appearance',
-		password: '#profile-security',
-		sessions: '#security-sessions',
-		'security-log': '#security-log',
+	const settingsViewPaths: Record<SettingsView, string> = {
+		profile: '/workspace/settings/profile-details',
+		account: '/workspace/settings/account',
+		appearance: '/workspace/settings/appearance',
+		password: '/workspace/settings/password',
+		sessions: '/workspace/settings/sessions',
+		'security-log': '/workspace/settings/security-log',
 	};
-	const settingsSidebar = app.querySelector<HTMLElement>('.workspace-settings-sidebar');
-	const settingsMenuToggle = app.querySelector<HTMLButtonElement>('.workspace-settings-menu-toggle');
-	const settingsMenuLabel = app.querySelector<HTMLElement>('[data-settings-menu-label]');
+	const settingsMenuItems = [
+		{
+			link: app.querySelector<HTMLButtonElement>('[data-settings-menu-toggle="profile"]'),
+			subnav: app.querySelector<HTMLElement>('#workspace-settings-subnav'),
+		},
+		{
+			link: app.querySelector<HTMLButtonElement>('[data-settings-menu-toggle="security"]'),
+			subnav: app.querySelector<HTMLElement>('#workspace-security-subnav'),
+		},
+	];
+	const settingsPanel = app.querySelector<HTMLElement>('[data-workspace-settings]');
 	const settingsViews: SettingsView[] = ['profile', 'account', 'appearance', 'password', 'sessions', 'security-log'];
 	const isSettingsView = (view: string | undefined): view is SettingsView =>
 		view !== undefined && settingsViews.some((knownView) => knownView === view);
-	const getSettingsViewFromHash = (hash: string): SettingsView => {
-		if (hash === '#profile-security') return 'password';
-		return settingsViews.find((view) => settingsViewHashes[view] === hash) || 'profile';
+	const closeMobileWorkspaceNavigation = (): void => {
+		workspaceShell?.classList.remove('is-mobile-nav-open');
+		mobileNavigationToggle?.setAttribute('aria-expanded', 'false');
+		mobileNavigationToggle?.setAttribute('aria-label', 'Open workspace menu');
+		mobileNavigationToggle?.setAttribute('title', 'Open workspace menu');
+	};
+	mobileNavigationToggle?.addEventListener('click', () => {
+		const isOpen = workspaceShell?.classList.toggle('is-mobile-nav-open') ?? false;
+		mobileNavigationToggle.setAttribute('aria-expanded', String(isOpen));
+		mobileNavigationToggle.setAttribute('aria-label', isOpen ? 'Close workspace menu' : 'Open workspace menu');
+		mobileNavigationToggle.setAttribute('title', isOpen ? 'Close workspace menu' : 'Open workspace menu');
+	});
+	mobileNavigationClose?.addEventListener('click', closeMobileWorkspaceNavigation);
+	document.addEventListener('click', (event) => {
+		if (!workspaceShell?.classList.contains('is-mobile-nav-open') || !(event.target instanceof Node)) return;
+		if (workspaceNavigation?.contains(event.target) || mobileNavigationToggle?.contains(event.target)) return;
+		closeMobileWorkspaceNavigation();
+	});
+	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape') closeMobileWorkspaceNavigation();
+	});
+	const setSettingsMenuExpanded = (subnavToUpdate: HTMLElement, expanded: boolean): void => {
+		const item = settingsMenuItems.find(({ subnav }) => subnav === subnavToUpdate);
+		if (!item) return;
+		item.subnav?.classList.toggle('is-expanded', expanded);
+		item.subnav?.setAttribute('aria-hidden', String(!expanded));
+		if (item.subnav) item.subnav.inert = !expanded;
+		item.link?.setAttribute('aria-expanded', String(expanded));
+		settingsMenuItems[0].subnav?.closest<HTMLElement>('.workspace-nav-group')?.classList.toggle(
+			'is-settings-expanded',
+			settingsMenuItems.some(({ subnav }) => subnav?.classList.contains('is-expanded')),
+		);
+	};
+	const setSettingsMenusForView = (view: SettingsView): void => {
+		const isSecurityView = view === 'password' || view === 'sessions' || view === 'security-log';
+		settingsMenuItems.forEach(({ subnav }) => {
+			if (subnav) setSettingsMenuExpanded(subnav, subnav === settingsMenuItems[isSecurityView ? 1 : 0].subnav);
+		});
+	};
+	const getSettingsViewFromPath = (path: string): SettingsView => {
+		const normalizedPath = path.replace(/\/+$/, '') || '/workspace/settings';
+		const legacyHashes: Record<string, SettingsView> = {
+			'#profile-details': 'profile',
+			'#account': 'account',
+			'#appearance': 'appearance',
+			'#profile-security': 'password',
+			'#security-sessions': 'sessions',
+			'#security-log': 'security-log',
+		};
+		return legacyHashes[window.location.hash]
+			|| settingsViews.find((view) => settingsViewPaths[view] === normalizedPath)
+			|| 'profile';
 	};
 	const setSettingsView = (view: SettingsView): void => {
 		app.querySelectorAll<HTMLElement>('[data-settings-content]').forEach((content) => {
@@ -397,35 +481,48 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			const isSelected = link.dataset.settingsView === view;
 			if (isSelected) {
 				link.setAttribute('aria-current', 'page');
-				if (settingsMenuLabel) settingsMenuLabel.textContent = link.textContent.trim();
 			} else {
 				link.removeAttribute('aria-current');
 			}
 		});
-		settingsSidebar?.classList.remove('is-settings-menu-open');
-		settingsMenuToggle?.setAttribute('aria-expanded', 'false');
 		if ((view === 'password' || view === 'sessions' || view === 'security-log') && !dashboard.hidden) {
 			void loadSecuritySettings();
 		}
 	};
-
-	settingsMenuToggle?.addEventListener('click', () => {
-		const isOpen = settingsSidebar?.classList.toggle('is-settings-menu-open') ?? false;
-		settingsMenuToggle.setAttribute('aria-expanded', String(isOpen));
-	});
 
 	app.querySelectorAll<HTMLAnchorElement>('[data-settings-view]').forEach((link) => {
 		link.addEventListener('click', (event) => {
 			const view = link.dataset.settingsView;
 			if (!isSettingsView(view)) return;
 			event.preventDefault();
-			window.history.pushState(null, '', `/workspace/settings${settingsViewHashes[view]}`);
-			setSettingsView(view);
+			closeMobileWorkspaceNavigation();
+			window.history.pushState(null, '', settingsViewPaths[view]);
+			setSettingsMenusForView(view);
+			showSection('profile', true);
+		});
+	});
+	settingsMenuItems.forEach(({ link, subnav }) => {
+		link?.addEventListener('click', (event) => {
+			event.preventDefault();
+			if (subnav) setSettingsMenuExpanded(subnav, subnav.getAttribute('aria-hidden') === 'true');
+		});
+	});
+	document.addEventListener('click', (event) => {
+		if (!(event.target instanceof Element)) return;
+		const clickedWorkspaceLink = event.target.closest<HTMLElement>('.workspace-nav-link');
+		if (!clickedWorkspaceLink) return;
+		if (settingsMenuItems.some(({ link }) => link === clickedWorkspaceLink)) return;
+		settingsMenuItems.forEach(({ link, subnav }) => {
+			if (subnav?.classList.contains('is-expanded')) {
+				setSettingsMenuExpanded(subnav, false);
+			}
 		});
 	});
 	window.addEventListener('popstate', () => {
-		if (window.location.pathname.replace(/\/+$/, '') === '/workspace/settings') {
-			setSettingsView(getSettingsViewFromHash(window.location.hash));
+		if (window.location.pathname.replace(/\/+$/, '').startsWith('/workspace/settings')) {
+			const view = getSettingsViewFromPath(window.location.pathname);
+			setSettingsView(view);
+			setSettingsMenusForView(view);
 		}
 	});
 
@@ -540,12 +637,83 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		loginForm?.reset();
 		managementNav?.setAttribute('hidden', '');
 		addMemberForm?.setAttribute('hidden', '');
+		pendingDeletionRequestCount = 0;
 		login.hidden = false;
 		dashboard.hidden = true;
 	}
 	app.addEventListener('workspace-session-expired', showLogin);
 
-	const showSection = (requestedSection: string): void => {
+	let hoverCloseTimeout: number | undefined;
+	let collapseButtonTop = -1;
+	const setWorkspaceSidebarCollapsed = (collapsed: boolean): void => {
+		workspaceShell?.classList.toggle('is-sidebar-collapsed', collapsed);
+		if (hoverCloseTimeout !== undefined) {
+			window.clearTimeout(hoverCloseTimeout);
+			hoverCloseTimeout = undefined;
+		}
+		workspaceNavigation?.classList.remove('is-sidebar-hover-expanded', 'is-sidebar-hover-closing');
+		sidebarCollapseButton?.setAttribute('aria-expanded', String(!collapsed));
+		sidebarCollapseButton?.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+		sidebarCollapseButton?.setAttribute('title', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+		const label = sidebarCollapseButton?.querySelector<HTMLElement>('.workspace-nav-label');
+		if (label) label.textContent = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+		const icon = sidebarCollapseButton?.querySelector<HTMLElement>('i');
+		icon?.classList.toggle('fa-angles-left', !collapsed);
+		icon?.classList.toggle('fa-angles-right', collapsed);
+	};
+	if (workspaceNavigation && sidebarCollapseButton) {
+		const supportsHoverExpansion = window.matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)');
+		const updateCollapseButtonTop = (): void => {
+			collapseButtonTop = sidebarCollapseButton.getBoundingClientRect().top;
+		};
+		window.addEventListener('resize', updateCollapseButtonTop, { passive: true });
+		const closeHoverExpansion = (): void => {
+			if (!workspaceNavigation.classList.contains('is-sidebar-hover-expanded')) return;
+			workspaceNavigation.classList.remove('is-sidebar-hover-expanded');
+			workspaceNavigation.classList.add('is-sidebar-hover-closing');
+			if (hoverCloseTimeout !== undefined) window.clearTimeout(hoverCloseTimeout);
+			hoverCloseTimeout = window.setTimeout(() => {
+				workspaceNavigation.classList.remove('is-sidebar-hover-closing');
+				hoverCloseTimeout = undefined;
+			}, 280);
+		};
+		workspaceNavigation.addEventListener('pointermove', (event: PointerEvent) => {
+			if (collapseButtonTop <= 0) updateCollapseButtonTop();
+			const hoverExpanded = supportsHoverExpansion.matches
+				&& event.pointerType === 'mouse'
+				&& workspaceShell?.classList.contains('is-sidebar-collapsed') === true
+				&& event.clientY < collapseButtonTop;
+			const alreadyExpanded = workspaceNavigation.classList.contains('is-sidebar-hover-expanded');
+			if (hoverExpanded === alreadyExpanded) return;
+			if (hoverExpanded) {
+				if (hoverCloseTimeout !== undefined) {
+					window.clearTimeout(hoverCloseTimeout);
+					hoverCloseTimeout = undefined;
+				}
+				workspaceNavigation.classList.remove('is-sidebar-hover-closing');
+				workspaceNavigation.classList.add('is-sidebar-hover-expanded');
+			} else {
+				closeHoverExpansion();
+			}
+		});
+		workspaceNavigation.addEventListener('pointerleave', closeHoverExpansion);
+	}
+	try {
+		setWorkspaceSidebarCollapsed(window.localStorage.getItem('kyouroga-workspace-sidebar-collapsed') === 'true');
+	} catch (error) {
+		console.warn('Could not load workspace sidebar preference.', error);
+	}
+	sidebarCollapseButton?.addEventListener('click', () => {
+		const collapsed = !workspaceShell?.classList.contains('is-sidebar-collapsed');
+		setWorkspaceSidebarCollapsed(collapsed);
+		try {
+			window.localStorage.setItem('kyouroga-workspace-sidebar-collapsed', String(collapsed));
+		} catch (error) {
+			console.warn('Could not save workspace sidebar preference.', error);
+		}
+	});
+
+	const showSection = (requestedSection: string, preserveSettingsMenus = false): void => {
 		const canManage = currentMember?.role === 'Lead Developer' || currentMember?.is_admin_staff === true;
 		if (requestedSection === 'management' && !canManage) {
 			window.history.replaceState(null, '', '/workspace');
@@ -556,12 +724,17 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				? 'overview'
 				: requestedSection;
 		if (requestedSection === 'account') {
-			window.history.replaceState(null, '', '/workspace/settings');
+			window.history.replaceState(null, '', '/workspace/settings/profile-details');
 		}
-		const isSettings = sectionName === 'profile';
 		const isManagement = sectionName === 'management';
-		if (isSettings) {
-			setSettingsView(getSettingsViewFromHash(window.location.hash));
+		if (sectionName === 'profile') {
+			const view = getSettingsViewFromPath(window.location.pathname);
+			setSettingsView(view);
+			if (!preserveSettingsMenus) setSettingsMenusForView(view);
+		} else {
+			settingsMenuItems.forEach(({ subnav }) => {
+				if (subnav?.classList.contains('is-expanded')) setSettingsMenuExpanded(subnav, false);
+			});
 		}
 		if (sectionName !== 'inbox') {
 			app.querySelector<HTMLDialogElement>('[data-inbox-compose-dialog]')?.close();
@@ -569,20 +742,17 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (sectionName !== 'management') {
 			addMemberDialog?.close();
 		}
-		const navigation = app.querySelector<HTMLElement>('[data-workspace-nav]');
-		const settingsPanel = app.querySelector<HTMLElement>('[data-workspace-settings]');
+		const navigation = workspaceNavigation;
 		const managementPanel = app.querySelector<HTMLElement>('[data-workspace-panel="management"]');
-		if (navigation) {
-			navigation.hidden = isSettings;
-		}
 		if (settingsPanel) {
 			settingsPanel.hidden = sectionName !== 'profile';
 		}
 		if (managementPanel) {
 			managementPanel.hidden = !isManagement;
 		}
+			// Update the sidebar and visible panel together so browser routes and the active menu stay aligned.
 		navigation?.querySelectorAll<HTMLAnchorElement>('[data-workspace-route]').forEach((link) => {
-			const isSelected = !isSettings && link.dataset.workspaceRoute === sectionName;
+			const isSelected = link.dataset.workspaceRoute === sectionName && link.dataset.workspaceRoute !== 'profile';
 			link.classList.toggle('is-active', isSelected);
 			if (isSelected) {
 				link.setAttribute('aria-current', 'page');
@@ -629,6 +799,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 
 	const fillProfile = (profile: OrganizationMember): void => {
 		currentMember = profile;
+		if (newBlogButton) {
+			newBlogButton.hidden = !['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(profile.role);
+		}
 		pendingAvatarSource = profile.avatar_source || '';
 		removeUploadedAvatar = false;
 		stagedAvatarUploadKey = null;
@@ -767,7 +940,17 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			setStatus(accountDeletionStatus, error instanceof Error ? error.message : 'Could not load your account deletion status.', true);
 		});
 		const currentPath = window.location.pathname.replace(/\/+$/, '');
-		showSection(currentPath === '/workspace/settings' ? 'profile' : currentPath === '/workspace/account' ? 'account' : currentPath === '/workspace/inbox' ? 'inbox' : currentPath === '/workspace/management' ? 'management' : 'overview');
+		showSection(currentPath === '/workspace/settings' || currentPath.startsWith('/workspace/settings/')
+			? 'profile'
+			: currentPath === '/workspace/account'
+				? 'account'
+				: currentPath === '/workspace/inbox'
+					? 'inbox'
+					: currentPath === '/workspace/management'
+						? 'management'
+						: currentPath === '/workspace/blog'
+							? 'blog'
+							: 'overview');
 		setStatus(profileStatus, '');
 		setStatus(inboxStatus, '');
 		const avatarResult = new URLSearchParams(window.location.search).get('avatar');
@@ -1251,6 +1434,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			throw new Error(await getApiMessage(response, 'Could not load account deletion requests.'));
 		}
 		const result = await response.json() as { requests: ManagedAccountDeletionRequest[] };
+		pendingDeletionRequestCount = result.requests.filter((request) => request.status === 'pending').length;
 		if (result.requests.length === 0) {
 			const empty = document.createElement('p');
 			empty.textContent = 'There are no active account deletion requests.';
@@ -1868,6 +2052,12 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				setStatus(inboxStatus, error instanceof Error ? error.message : 'Could not load organization emails.', true);
 			}),
 		];
+		const path = window.location.pathname.replace(/\/+$/, '') || '/workspace';
+		if (path === '/workspace' || path === '/workspace/blog') {
+			tasks.push(loadOverviewAttention().catch((error: unknown) => {
+				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check article actions.', true);
+			}));
+		}
 		if (currentMember && (currentMember.role === 'Lead Developer' || currentMember.is_admin_staff)) {
 			tasks.push(loadManagedMembers().catch((error: unknown) => {
 				setStatus(managementStatus, error instanceof Error ? error.message : 'Could not load organization members.', true);
@@ -1879,7 +2069,425 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			}));
 		}
 		await Promise.all(tasks);
+		renderWorkspaceAttention();
 	};
+
+	let workspaceBlogPosts: BlogPost[] = [];
+	let activeBlogPost: BlogPost | null = null;
+	let activeBlogFilter = 'all';
+	let blogEditorDirty = false;
+	let blogSaving = false;
+	let workspaceAttentionError: string | null = null;
+	const workspaceAttention = app.querySelector<HTMLElement>('[data-workspace-attention]');
+	const showWorkspaceAttentionMessage = (message: string, isError = false): void => {
+		if (!workspaceAttention) return;
+		workspaceAttentionError = isError ? message : null;
+		const paragraph = document.createElement('p');
+		paragraph.className = 'workspace-overview-attention-empty';
+		paragraph.textContent = message;
+		if (isError) paragraph.dataset.error = 'true';
+		workspaceAttention.replaceChildren(paragraph);
+	};
+	const blogList = app.querySelector<HTMLElement>('[data-blog-list]');
+	const blogStatus = app.querySelector<HTMLElement>('[data-blog-status]');
+	const blogEditorDialog = app.querySelector<HTMLDialogElement>('[data-blog-editor-dialog]');
+	const blogEditor = app.querySelector<HTMLFormElement>('[data-blog-editor]');
+	const blogEditorStatus = app.querySelector<HTMLElement>('[data-blog-editor-status]');
+	const blogEditorMode = app.querySelector<HTMLElement>('[data-blog-editor-mode]');
+	const blogEditorTitle = app.querySelector<HTMLElement>('#blog-editor-title');
+	const blogTitle = blogEditor?.querySelector<HTMLInputElement>('input[name="title"]') || null;
+	const blogContent = blogEditor?.querySelector<HTMLTextAreaElement>('textarea[name="content"]') || null;
+	const blogAuthor = blogEditor?.querySelector<HTMLInputElement>('input[name="author_name"]') || null;
+	const blogCategory = blogEditor?.querySelector<HTMLInputElement>('input[name="category"]') || null;
+	const blogTags = blogEditor?.querySelector<HTMLInputElement>('input[name="tags"]') || null;
+	const blogExcerpt = blogEditor?.querySelector<HTMLTextAreaElement>('textarea[name="excerpt"]') || null;
+	const blogExcerptCount = blogEditor?.querySelector<HTMLElement>('[data-blog-excerpt-count]') || null;
+	const blogCover = blogEditor?.querySelector<HTMLInputElement>('input[name="cover_image_url"]') || null;
+	const blogStatusInput = blogEditor?.querySelector<HTMLInputElement>('input[name="status"]') || null;
+	const blogStatusLabel = blogEditor?.querySelector<HTMLElement>('[data-blog-status-label]') || null;
+	const blogReviewActions = blogEditor?.querySelector<HTMLElement>('[data-blog-review-actions]') || null;
+	const blogPublishButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-publish]') || null;
+	const blogRequestChangesButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-request-changes]') || null;
+	const blogDeleteButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-delete]') || null;
+
+	const renderWorkspaceAttention = (): void => {
+		if (!workspaceAttention) return;
+		if (workspaceAttentionError) {
+			showWorkspaceAttentionMessage(workspaceAttentionError, true);
+			return;
+		}
+		const canManageAllPosts = currentMember?.role === 'Lead Developer' || currentMember?.is_admin_staff === true;
+		const canReviewPosts = canManageAllPosts || currentMember?.role === 'Developer';
+		const actionablePosts = workspaceBlogPosts.filter((post) => {
+			if (post.status === 'pending_review') return canReviewPosts;
+			if (post.status !== 'draft' && post.status !== 'changes_requested') return false;
+			return canManageAllPosts || post.author_id === currentMember?.id;
+		});
+		const attentionItems: HTMLElement[] = [];
+		const addRouteItem = (titleText: string, detailText: string, route: string): void => {
+			const item = document.createElement('button');
+			item.type = 'button';
+			item.className = 'workspace-overview-attention-item';
+			item.dataset.workspaceAttentionRoute = route;
+			const title = document.createElement('strong');
+			title.textContent = titleText;
+			const detail = document.createElement('span');
+			detail.textContent = detailText;
+			item.append(title, detail);
+			attentionItems.push(item);
+		};
+		for (const post of actionablePosts) {
+			const item = document.createElement('button');
+			item.type = 'button';
+			item.className = 'workspace-overview-attention-item';
+			item.dataset.workspaceAttentionPost = post.id;
+			const action = post.status === 'pending_review'
+				? 'Awaiting your review'
+				: post.status === 'changes_requested'
+					? 'Changes requested'
+					: 'Draft';
+			const title = document.createElement('strong');
+			title.textContent = post.title;
+			const actionLabel = document.createElement('span');
+			actionLabel.textContent = action;
+			item.append(title, actionLabel);
+			attentionItems.push(item);
+		}
+		const unreadCounts = inbox.getUnreadCounts();
+		if (unreadCounts.ideas > 0) {
+			addRouteItem(
+				`${unreadCounts.ideas} unread idea ${unreadCounts.ideas === 1 ? 'submission' : 'submissions'}`,
+				'Open unread ideas in your inbox',
+				'/workspace/inbox?type=idea',
+			);
+		}
+		if (unreadCounts.announcements > 0) {
+			addRouteItem(
+				`${unreadCounts.announcements} unread organization ${unreadCounts.announcements === 1 ? 'message' : 'messages'}`,
+				'Open unread messages in your inbox',
+				'/workspace/inbox?type=email',
+			);
+		}
+		if (currentMember?.is_admin_staff === true && pendingDeletionRequestCount > 0) {
+			addRouteItem(
+				`${pendingDeletionRequestCount} account deletion ${pendingDeletionRequestCount === 1 ? 'request' : 'requests'}`,
+				'Review pending requests',
+				'/workspace/management',
+			);
+		}
+		if (attentionItems.length === 0) {
+			showWorkspaceAttentionMessage('Nothing needs your attention right now.');
+			return;
+		}
+		workspaceAttention.replaceChildren(...attentionItems);
+	};
+
+	const setBlogFeedback = (message: string, isError = false): void => {
+		setStatus(blogStatus, message, isError);
+		setStatus(blogEditorStatus, message, isError);
+	};
+
+	const markdownFromStoredHtml = (contentHtml: string): string => contentHtml
+		.replace(/<(?:script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*(?:script|style|iframe|object|embed)\s*>/gi, '')
+		.replace(/<br\s*\/?>/gi, '\n')
+		.replace(/<\/(?:p|h[1-6]|li|blockquote|pre)>/gi, '\n\n')
+		.replace(/<li\b[^>]*>/gi, '- ')
+		.replace(/<[^>]*>/g, '')
+		.replace(/&nbsp;/gi, ' ')
+		.replace(/&amp;/gi, '&')
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;|&apos;/gi, "'");
+
+	const renderBlogPosts = (): void => {
+		if (!blogList) return;
+		const visible = workspaceBlogPosts.filter((post) => activeBlogFilter === 'all' || post.status === activeBlogFilter);
+		if (!visible.length) {
+			const empty = document.createElement('p');
+			empty.className = 'workspace-blog-empty';
+			empty.textContent = workspaceBlogPosts.length ? 'No articles match this filter.' : 'No articles yet. Start with a draft when you’re ready.';
+			blogList.replaceChildren(empty);
+			return;
+		}
+		const statusColors: Record<BlogPost['status'], string> = {
+			draft: 'var(--muted)',
+			pending_review: 'var(--accent)',
+			changes_requested: 'var(--error)',
+			published: 'var(--success)',
+			archived: 'var(--muted)',
+		};
+		const cards = visible.map((post) => {
+			const card = document.createElement('button');
+			card.type = 'button';
+			card.className = 'workspace-blog-card';
+			card.dataset.blogEdit = post.id;
+			card.style.setProperty('--blog-status-color', statusColors[post.status]);
+			const cover = document.createElement('span');
+			cover.className = 'workspace-blog-card-cover';
+			const coverIcon = document.createElement('i');
+			coverIcon.className = post.cover_image_url ? 'fa-regular fa-image' : 'fa-regular fa-newspaper';
+			coverIcon.setAttribute('aria-hidden', 'true');
+			cover.append(coverIcon);
+			const copy = document.createElement('span');
+			copy.className = 'workspace-blog-card-copy';
+			const meta = document.createElement('span');
+			meta.className = 'workspace-blog-card-meta';
+			const status = document.createElement('span');
+			status.className = 'workspace-blog-card-status';
+			status.textContent = post.status.replace(/_/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
+			const updated = document.createElement('time');
+			updated.textContent = post.updated_at ? post.updated_at.slice(0, 10) : '';
+			if (post.updated_at) updated.dateTime = post.updated_at;
+			meta.append(status, updated);
+			const title = document.createElement('strong');
+			title.textContent = post.title;
+			const excerpt = document.createElement('small');
+			excerpt.textContent = post.excerpt || 'No article description yet.';
+			const author = document.createElement('span');
+			author.className = 'workspace-blog-card-author';
+			author.textContent = post.author_name;
+			copy.append(meta, title, excerpt, author);
+			const arrow = document.createElement('i');
+			arrow.className = 'workspace-blog-card-arrow fa-solid fa-arrow-up-right-from-square';
+			arrow.setAttribute('aria-hidden', 'true');
+			card.append(cover, copy, arrow);
+			return card;
+		});
+		blogList.replaceChildren(...cards);
+	};
+
+	const loadBlogPosts = async (): Promise<void> => {
+		const response = await fetch('/api/member/blog/posts', { credentials: 'same-origin', cache: 'no-store' });
+		if (!response.ok) throw new Error(await getApiMessage(response, 'Could not load articles.'));
+		const result = await response.json() as { posts: BlogPost[] };
+		workspaceBlogPosts = result.posts;
+		renderBlogPosts();
+		renderWorkspaceAttention();
+	};
+
+	const loadOverviewAttention = async (): Promise<void> => {
+		showWorkspaceAttentionMessage('Checking for article actions…');
+		await loadBlogPosts();
+	};
+
+	const openBlogEditor = (post: BlogPost | null = null): void => {
+		activeBlogPost = post;
+		blogEditorDirty = false;
+		if (blogEditor) blogEditor.reset();
+		if (blogTitle) blogTitle.value = post?.title || '';
+		if (blogContent) blogContent.value = post?.content_html ? markdownFromStoredHtml(post.content_html) : '';
+		if (blogAuthor) blogAuthor.value = post?.author_name || currentMember?.name || '';
+		if (blogCategory) blogCategory.value = post?.category || 'Technology';
+		if (blogTags) blogTags.value = post?.tags?.join(', ') || '';
+		if (blogExcerpt) blogExcerpt.value = post?.excerpt || '';
+		if (blogExcerptCount) blogExcerptCount.textContent = String(blogExcerpt?.value.length || 0);
+		if (blogCover) blogCover.value = post?.cover_image_url || '';
+		const statusLabel = post ? post.status.replace(/_/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()) : 'Draft';
+		if (blogStatusInput) blogStatusInput.value = statusLabel;
+		if (blogStatusLabel) blogStatusLabel.textContent = statusLabel;
+		if (blogEditorMode) blogEditorMode.textContent = post ? 'Edit article' : 'New article';
+		if (blogEditorTitle) blogEditorTitle.textContent = post ? 'Edit article' : 'Create article';
+		const canPublish = Boolean(currentMember && (currentMember.role === 'Lead Developer' || currentMember.role === 'Developer' || currentMember.is_admin_staff));
+		const canEdit = Boolean(post && (post.author_id === currentMember?.id || canPublish));
+		const canManageCategories = canPublish;
+		if (blogTitle) blogTitle.readOnly = Boolean(post && !canEdit);
+		if (blogContent) blogContent.readOnly = Boolean(post && !canEdit);
+		if (blogTags) blogTags.readOnly = Boolean(post && !canEdit);
+		if (blogExcerpt) blogExcerpt.readOnly = Boolean(post && !canEdit);
+		if (blogCover) blogCover.readOnly = Boolean(post && !canEdit);
+		if (blogCategory) blogCategory.readOnly = !canManageCategories;
+		for (const selector of ['[data-blog-save]', '[data-blog-submit]']) {
+			const button = blogEditor?.querySelector<HTMLButtonElement>(selector);
+			if (button) button.hidden = Boolean(post && !canEdit);
+		}
+		if (blogPublishButton) blogPublishButton.hidden = !post || !canPublish;
+		if (blogRequestChangesButton) blogRequestChangesButton.hidden = !post || !canPublish || post.status !== 'pending_review';
+		const canDelete = Boolean(post && (
+			post.author_id === currentMember?.id
+			|| currentMember?.role === 'Lead Developer'
+			|| currentMember?.is_admin_staff
+			|| currentMember?.role === 'Developer'
+		));
+		if (blogDeleteButton) blogDeleteButton.hidden = !canDelete;
+		if (blogReviewActions) blogReviewActions.hidden = !(post && (canPublish || canDelete));
+		setBlogFeedback('');
+		blogEditorDialog?.showModal();
+	};
+
+	const saveBlogPost = async (submit: boolean): Promise<void> => {
+		if (!blogEditor || !blogTitle || blogSaving) return;
+		const title = blogTitle.value.trim();
+		if (!title) {
+			setBlogFeedback('Enter an article title.', true);
+			blogTitle.focus();
+			return;
+		}
+		const payload = {
+			title,
+			content_markdown: blogContent?.value || '',
+			excerpt: blogExcerpt?.value.trim() || '',
+			category: blogCategory?.value.trim() || 'Technology',
+			tags: (blogTags?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+			cover_image_url: blogCover?.value.trim() || null,
+		};
+		if (payload.tags.length > 12 || payload.tags.some((tag) => tag.length > 30)) {
+			setBlogFeedback('Use up to 12 tags, each 30 characters or fewer.', true);
+			blogTags?.focus();
+			return;
+		}
+		blogSaving = true;
+		setBlogFeedback(submit ? 'Saving and submitting article…' : 'Saving draft…');
+		const editorButtons = Array.from(blogEditor.querySelectorAll<HTMLButtonElement>('button'));
+		editorButtons.forEach((button) => { button.disabled = true; });
+		try {
+			let postId = activeBlogPost?.id;
+			const response = await fetch(postId ? `/api/member/blog/posts/${postId}` : '/api/member/blog/posts', {
+				method: postId ? 'PUT' : 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+			});
+			if (!response.ok) throw new Error(await getApiMessage(response, 'Could not save the article.'));
+			const result = await response.json() as { id?: string };
+			postId ||= result.id;
+			blogEditorDirty = false;
+			if (!activeBlogPost && postId) {
+				activeBlogPost = {
+					id: postId,
+					author_id: currentMember?.id || '',
+					author_name: currentMember?.name || '',
+					title,
+					slug: '',
+					excerpt: payload.excerpt,
+					content_html: '',
+					category: payload.category,
+					tags: payload.tags,
+					cover_image_url: payload.cover_image_url,
+					status: 'draft',
+					published_at: null,
+					created_at: new Date().toISOString(),
+					updated_at: new Date().toISOString(),
+				};
+			}
+			if (submit && postId) {
+				const submitResponse = await fetch(`/api/member/blog/posts/${postId}/submit`, { method: 'POST', credentials: 'same-origin' });
+				if (!submitResponse.ok) {
+					const message = await getApiMessage(submitResponse, 'Could not submit the article.');
+					setBlogFeedback(`Draft saved, but it could not be submitted: ${message}`, true);
+					return;
+				}
+			}
+			blogEditorDirty = false;
+			setBlogFeedback(submit ? 'Article submitted for review.' : 'Article saved.');
+			blogEditorDialog?.close();
+			try {
+				await loadBlogPosts();
+			} catch (error) {
+				setBlogFeedback(error instanceof Error ? `Article saved, but the list could not refresh: ${error.message}` : 'Article saved, but the list could not refresh.', true);
+			}
+		} catch (error) {
+			setBlogFeedback(error instanceof Error ? error.message : 'Could not save the article.', true);
+		} finally {
+			blogSaving = false;
+			editorButtons.forEach((button) => { button.disabled = false; });
+		}
+	};
+
+	blogEditor?.addEventListener('submit', (event) => event.preventDefault());
+	blogEditor?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((field) => {
+		field.addEventListener('input', () => {
+			blogEditorDirty = true;
+			if (field === blogExcerpt && blogExcerptCount) blogExcerptCount.textContent = String(blogExcerpt.value.length);
+		});
+	});
+	blogEditorDialog?.addEventListener('cancel', (event) => {
+		if (blogSaving || (blogEditorDirty && !window.confirm('Discard your unsaved article changes?'))) event.preventDefault();
+	});
+	if (newBlogButton) {
+		newBlogButton.addEventListener('click', () => openBlogEditor());
+	}
+	blogEditor?.querySelector('[data-blog-close]')?.addEventListener('click', () => {
+		if (!blogEditorDirty || window.confirm('Discard your unsaved article changes?')) blogEditorDialog?.close();
+	});
+	blogEditor?.querySelector('[data-blog-save]')?.addEventListener('click', () => void saveBlogPost(false));
+	blogEditor?.querySelector('[data-blog-submit]')?.addEventListener('click', () => void saveBlogPost(true));
+	app.querySelectorAll<HTMLButtonElement>('[data-blog-filter]').forEach((button) => button.addEventListener('click', () => {
+		activeBlogFilter = button.dataset.blogFilter || 'all';
+		app.querySelectorAll<HTMLButtonElement>('[data-blog-filter]').forEach((candidate) => {
+			const selected = candidate === button;
+			candidate.classList.toggle('is-active', selected);
+			candidate.setAttribute('aria-pressed', String(selected));
+		});
+		renderBlogPosts();
+	}));
+	blogList?.addEventListener('click', (event) => {
+		const card = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-blog-edit]') : null;
+		if (!card) return;
+		openBlogEditor(workspaceBlogPosts.find((post) => post.id === card.dataset.blogEdit) || null);
+	});
+	workspaceAttention?.addEventListener('click', (event) => {
+		if (!(event.target instanceof Element)) return;
+		const item = event.target.closest<HTMLButtonElement>('.workspace-overview-attention-item');
+		if (!item) return;
+		const post = workspaceBlogPosts.find((candidate) => candidate.id === item.dataset.workspaceAttentionPost);
+		if (post) {
+			openBlogEditor(post);
+			return;
+		}
+		const route = item.dataset.workspaceAttentionRoute;
+		if (route) navigateWithinWorkspace(new URL(route, window.location.origin));
+	});
+	blogEditor?.querySelectorAll<HTMLButtonElement>('[data-blog-format]').forEach((button) => button.addEventListener('click', () => {
+		if (!blogContent) return;
+		const format = button.dataset.blogFormat;
+		const start = blogContent.selectionStart;
+		const end = blogContent.selectionEnd;
+		const selected = blogContent.value.slice(start, end);
+		const prefixes: Record<string, string> = { bold: '**', italic: '_', heading: '# ', blockquote: '> ', ul: '- ', code: '`' };
+		const prefix = prefixes[format || ''] || '';
+		const inlineFormat = format === 'bold' || format === 'italic' || format === 'code';
+		const formatted = inlineFormat
+			? `${prefix}${selected || 'text'}${prefix}`
+			: selected
+				? selected.split('\n').map((line) => `${prefix}${line}`).join('\n')
+				: prefix;
+		blogContent.setRangeText(formatted, start, end, 'end');
+		blogEditorDirty = true;
+		blogContent.focus();
+	}));
+	const runBlogAction = async (path: string, method: 'POST' | 'DELETE', successMessage: string, fallbackMessage: string): Promise<void> => {
+		if (!activeBlogPost || blogSaving) return;
+		blogSaving = true;
+		const editorButtons = Array.from(blogEditor?.querySelectorAll<HTMLButtonElement>('button') || []);
+		editorButtons.forEach((button) => { button.disabled = true; });
+		setBlogFeedback('Updating article…');
+		try {
+			const response = await fetch(path, { method, credentials: 'same-origin' });
+			if (!response.ok) throw new Error(await getApiMessage(response, fallbackMessage));
+			blogEditorDirty = false;
+			blogEditorDialog?.close();
+			setBlogFeedback(successMessage);
+			try {
+				await loadBlogPosts();
+			} catch (error) {
+				setBlogFeedback(error instanceof Error ? `${successMessage} The article list could not refresh: ${error.message}` : `${successMessage} The article list could not refresh.`, true);
+			}
+		} catch (error) {
+			setBlogFeedback(error instanceof Error ? error.message : fallbackMessage, true);
+		} finally {
+			blogSaving = false;
+			editorButtons.forEach((button) => { button.disabled = false; });
+		}
+	};
+	blogPublishButton?.addEventListener('click', () => {
+		if (activeBlogPost) void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}/publish`, 'POST', 'Article published.', 'Could not publish the article.');
+	});
+	blogRequestChangesButton?.addEventListener('click', () => {
+		if (activeBlogPost) void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}/request_changes`, 'POST', 'Changes requested.', 'Could not request changes.');
+	});
+	blogDeleteButton?.addEventListener('click', () => {
+		if (activeBlogPost && window.confirm('Delete this article? This cannot be undone.')) {
+			void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}`, 'DELETE', 'Article deleted.', 'Could not delete the article.');
+		}
+	});
 
 	let activeSectionRefresh: Promise<void> | null = null;
 	const refreshActiveWorkspaceSection = async (): Promise<void> => {
@@ -1894,19 +2502,30 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				setStatus(inboxStatus, error instanceof Error ? error.message : 'Could not refresh organization emails.', true);
 			}));
 		}
+		if (path === '/workspace/blog') {
+			tasks.push(loadBlogPosts().catch((error: unknown) => {
+				setStatus(blogStatus, error instanceof Error ? error.message : 'Could not refresh articles.', true);
+			}));
+		} else if (path === '/workspace') {
+			tasks.push(loadOverviewAttention().catch((error: unknown) => {
+				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check article actions.', true);
+			}));
+		}
 		if (path === '/workspace/management') {
 			if (currentMember && (currentMember.role === 'Lead Developer' || currentMember.is_admin_staff)) {
 				tasks.push(loadManagedMembers().catch((error: unknown) => {
 					setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh organization members.', true);
 				}));
 			}
-			if (currentMember?.is_admin_staff) {
-				tasks.push(loadManagedDeletionRequests().catch((error: unknown) => {
-					setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh account deletion requests.', true);
-				}));
-			}
 		}
-		activeSectionRefresh = Promise.all(tasks).then(() => undefined);
+		if ((path === '/workspace/management' || path === '/workspace') && currentMember?.is_admin_staff) {
+			tasks.push(loadManagedDeletionRequests().catch((error: unknown) => {
+				setStatus(managementStatus, error instanceof Error ? error.message : 'Could not refresh account deletion requests.', true);
+			}));
+		}
+		activeSectionRefresh = Promise.all(tasks).then(() => {
+			renderWorkspaceAttention();
+		});
 		try {
 			await activeSectionRefresh;
 		} finally {
@@ -1915,12 +2534,16 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	};
 
 	const sectionForWorkspacePath = (path: string): string => {
+		if (path === '/workspace/settings' || path.startsWith('/workspace/settings/')) {
+			return 'profile';
+		}
 		switch (path) {
 			case '/workspace/inbox':
 				return 'inbox';
 			case '/workspace/management':
 				return 'management';
-			case '/workspace/settings':
+			case '/workspace/blog':
+				return 'blog';
 			case '/workspace/account':
 				return 'profile';
 			default:
@@ -1956,15 +2579,18 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		const url = new URL(link.href, window.location.href);
 		if (url.origin !== window.location.origin || !/^\/workspace(?:\/|$)/.test(url.pathname)) return;
 		event.preventDefault();
+		closeMobileWorkspaceNavigation();
 		navigateWithinWorkspace(url);
 	});
 
 	window.addEventListener('popstate', () => {
+		closeMobileWorkspaceNavigation();
 		const path = window.location.pathname.replace(/\/+$/, '') || '/workspace';
 		showSection(sectionForWorkspacePath(path));
 		void refreshActiveWorkspaceSection();
 	});
 
+	// Refresh workspace data occasionally so counts and account state do not become stale in an open tab.
 	window.setInterval(() => {
 		if (document.visibilityState === 'visible') {
 			void refreshActiveWorkspaceSection();
@@ -1976,6 +2602,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 	});
 
+	// Sign-in switches the same workspace container from the login view to the member dashboard.
 	loginForm.addEventListener('submit', async (event) => {
 		event.preventDefault();
 		const submitButton = loginForm.querySelector<HTMLButtonElement>('button[type="submit"]');
@@ -2020,6 +2647,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 	});
 
+	// Profile saves are split between avatar upload work and the main profile update request.
 	profileForm.addEventListener('submit', async (event) => {
 		event.preventDefault();
 		const submitButton = profileForm.querySelector<HTMLButtonElement>('button[type="submit"]');

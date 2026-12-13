@@ -1,9 +1,11 @@
 import { BasePage } from './BasePage';
 
+// This class only builds the workspace HTML. The API calls and interactions live in OrganizationWorkspace.ts.
 export class OrganizationWorkspacePage extends BasePage {
 	protected getContent(): string {
 		return `
 			<div class="member-workspace">
+				<!-- Sign-in stays separate until the browser has a valid member session. -->
 				<section class="member-login" data-member-login aria-labelledby="member-login-title" hidden>
 					<a class="member-workspace-brand" href="/workspace" aria-label="Kyouroga organization workspace"><img src="/kyouroga-logo.svg" alt="" /><span>KYOUROGA <small>ORGANIZATION WORKSPACE</small></span></a>
 					<div class="member-login-card">
@@ -23,17 +25,51 @@ export class OrganizationWorkspacePage extends BasePage {
 					</div>
 				</section>
 
+				<!-- Once signed in, all workspace views are kept in this one dashboard and switched by route. -->
 				<section class="member-dashboard" data-member-dashboard hidden>
+					<nav class="workspace-nav" id="workspace-nav" aria-label="Workspace pages" data-workspace-nav>
+						<div class="workspace-mobile-nav-header">
+							<a class="member-workspace-brand" href="/workspace" aria-label="Kyouroga organization workspace"><img src="/kyouroga-logo.svg" alt="" /><span>KYOUROGA <small>ORGANIZATION WORKSPACE</small></span></a>
+							<button class="workspace-mobile-nav-close" type="button" data-workspace-mobile-nav-close aria-label="Close workspace menu" title="Close workspace menu"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+						</div>
+						<div class="workspace-nav-items">
+							<div class="workspace-nav-group">
+								<p class="workspace-nav-heading">Build</p>
+								<a class="workspace-nav-link" href="/workspace" data-workspace-route="overview" title="Overview"><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i><span class="workspace-nav-label">Overview</span></a>
+								<a class="workspace-nav-link" href="/workspace/blog" data-workspace-route="blog" title="Blog"><i class="fa-regular fa-newspaper" aria-hidden="true"></i><span class="workspace-nav-label">Blog</span></a>
+							</div>
+							<div class="workspace-nav-group">
+								<p class="workspace-nav-heading">Protect &amp; connect</p>
+								<a class="workspace-nav-link" href="/workspace/inbox" data-workspace-route="inbox" title="Inbox"><i class="fa-regular fa-envelope" aria-hidden="true"></i><span class="workspace-nav-label">Inbox</span><span class="workspace-nav-count" data-inbox-count aria-label="0 unread messages"></span></a>
+								<a class="workspace-nav-link" href="/workspace/management" data-workspace-route="management" data-management-nav title="Organization" hidden><i class="fa-solid fa-users-gear" aria-hidden="true"></i><span class="workspace-nav-label">Organization</span></a>
+							</div>
+							<div class="workspace-nav-group">
+								<p class="workspace-nav-heading">Manage account</p>
+								<button class="workspace-nav-link" type="button" data-settings-menu-toggle="profile" aria-controls="workspace-settings-subnav" aria-expanded="false" title="Profile settings"><i class="fa-solid fa-gear" aria-hidden="true"></i><span class="workspace-nav-label">Profile settings</span><i class="workspace-nav-chevron fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+								<div class="workspace-settings-subnav" id="workspace-settings-subnav" aria-label="Profile settings sections" aria-hidden="true" inert>
+									<div class="workspace-settings-subnav-group">
+										<a href="/workspace/settings/profile-details" data-settings-view="profile"><i class="fa-regular fa-user" aria-hidden="true"></i> Profile details</a>
+										<a href="/workspace/settings/account" data-settings-view="account"><i class="fa-regular fa-id-card" aria-hidden="true"></i> Account</a>
+										<a href="/workspace/settings/appearance" data-settings-view="appearance"><i class="fa-solid fa-swatchbook" aria-hidden="true"></i> Appearance</a>
+									</div>
+								</div>
+								<button class="workspace-nav-link" type="button" data-settings-menu-toggle="security" aria-controls="workspace-security-subnav" aria-expanded="false" title="Security"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><span class="workspace-nav-label">Security</span><i class="workspace-nav-chevron fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+								<div class="workspace-settings-subnav" id="workspace-security-subnav" aria-label="Security settings sections" aria-hidden="true" inert>
+									<div class="workspace-settings-subnav-group">
+										<a href="/workspace/settings/password" data-settings-view="password"><i class="fa-solid fa-key" aria-hidden="true"></i> Password</a>
+										<a href="/workspace/settings/sessions" data-settings-view="sessions"><i class="fa-solid fa-laptop" aria-hidden="true"></i> Sessions</a>
+										<a href="/workspace/settings/security-log" data-settings-view="security-log"><i class="fa-regular fa-clock" aria-hidden="true"></i> Security log</a>
+									</div>
+								</div>
+							</div>
+						</div>
+						<button class="workspace-nav-collapse" type="button" data-workspace-nav-collapse aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><i class="fa-solid fa-angles-left" aria-hidden="true"></i></button>
+					</nav>
 					<header class="member-dashboard-header">
-						<a class="member-workspace-brand" href="/workspace" aria-label="Kyouroga organization workspace"><img src="/kyouroga-logo.svg" alt="" /><span>KYOUROGA <small>ORGANIZATION WORKSPACE</small></span></a>
+						<button class="workspace-mobile-nav-toggle" type="button" data-workspace-mobile-nav-toggle aria-controls="workspace-nav" aria-expanded="false" aria-label="Open workspace menu" title="Open workspace menu"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
 						<div class="member-dashboard-account"><span class="member-account-greeting">Signed in as <strong data-member-account-name></strong></span><button type="button" class="member-secondary-button member-header-icon-button" data-member-logout aria-label="Sign out" title="Sign out"><i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i></button></div>
 					</header>
 					<div class="member-dashboard-content">
-						<nav class="workspace-nav" aria-label="Workspace pages" data-workspace-nav>
-							<a class="workspace-nav-link" href="/workspace" data-workspace-route="overview"><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> Overview</a>
-							<a class="workspace-nav-link" href="/workspace/inbox" data-workspace-route="inbox"><i class="fa-regular fa-envelope" aria-hidden="true"></i> Inbox <span class="workspace-nav-count" data-inbox-count aria-label="0 unread messages"></span></a>
-							<a class="workspace-nav-link" href="/workspace/management" data-workspace-route="management" data-management-nav hidden><i class="fa-solid fa-users-gear" aria-hidden="true"></i> Organization</a>
-						</nav>
 
 						<section class="workspace-panel workspace-overview" id="workspace-overview-panel" data-workspace-panel="overview">
 							<div class="workspace-welcome">
@@ -50,7 +86,10 @@ export class OrganizationWorkspacePage extends BasePage {
 									<div class="workspace-overview-inbox-list" data-workspace-overview-inbox><p class="workspace-inbox-empty">Your latest mail will appear here.</p></div>
 								</section>
 								<aside class="workspace-overview-side">
-									<a class="workspace-settings-link" href="/workspace/settings"><span class="workspace-settings-link-icon"><i class="fa-solid fa-gear" aria-hidden="true"></i></span><span><strong>Profile settings</strong><small>Update your public profile and links</small></span><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+									<section class="workspace-overview-attention" aria-labelledby="workspace-overview-attention-title">
+										<div class="workspace-overview-attention-heading"><div><p class="member-workspace-eyebrow">Workspace</p><h2 id="workspace-overview-attention-title">Needs attention</h2></div></div>
+										<div class="workspace-overview-attention-list" data-workspace-attention aria-labelledby="workspace-overview-attention-title"><p class="workspace-overview-attention-empty">Checking for tasks…</p></div>
+									</section>
 									<section class="workspace-overview-side-panel"><span class="workspace-overview-privacy-icon"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span><div><h2>Your inbox is private</h2><p>Only invited organization members can read and reply to ideas.</p></div></section>
 								</aside>
 							</div>
@@ -116,30 +155,11 @@ export class OrganizationWorkspacePage extends BasePage {
 						</section>
 
 						<section class="workspace-panel workspace-settings-panel" id="workspace-profile-panel" aria-labelledby="workspace-settings-title" data-workspace-settings hidden>
+							<div class="workspace-settings-page-heading">
+								<h1 id="workspace-settings-title">Account settings</h1>
+								<p>Manage your profile, account preferences, and security.</p>
+							</div>
 							<div class="member-profile-layout">
-								<aside class="workspace-settings-sidebar">
-									<a class="workspace-settings-back" href="/workspace"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i><span>Account settings</span></a>
-									<div class="workspace-settings-sidebar-heading"><h2 id="workspace-settings-title">Account settings</h2><p>Manage your profile, account preferences, and security.</p></div>
-									<button class="workspace-settings-menu-toggle" type="button" aria-controls="workspace-settings-nav" aria-expanded="false">
-										<i class="fa-solid fa-bars" aria-hidden="true"></i>
-										<span data-settings-menu-label>Profile details</span>
-										<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-									</button>
-									<nav class="workspace-settings-nav" id="workspace-settings-nav" aria-label="Account settings sections">
-										<div class="workspace-settings-nav-group">
-											<p class="workspace-settings-nav-heading">Account</p>
-											<a href="#profile-details" data-settings-view="profile" aria-current="page"><i class="fa-regular fa-user" aria-hidden="true"></i> Profile details</a>
-											<a href="#account" data-settings-view="account"><i class="fa-regular fa-id-card" aria-hidden="true"></i> Account</a>
-											<a href="#appearance" data-settings-view="appearance"><i class="fa-solid fa-swatchbook" aria-hidden="true"></i> Appearance</a>
-										</div>
-										<div class="workspace-settings-nav-group">
-											<p class="workspace-settings-nav-heading">Security</p>
-											<a href="#profile-security" data-settings-view="password"><i class="fa-solid fa-key" aria-hidden="true"></i> Password</a>
-											<a href="#security-sessions" data-settings-view="sessions"><i class="fa-solid fa-laptop" aria-hidden="true"></i> Sessions</a>
-											<a href="#security-log" data-settings-view="security-log"><i class="fa-regular fa-clock" aria-hidden="true"></i> Security log</a>
-										</div>
-									</nav>
-								</aside>
 								<form class="member-profile-form" data-member-profile-form data-settings-content="profile">
 									<section class="workspace-settings-section" id="profile-details">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-user" aria-hidden="true"></i></span><div><h3>Profile details</h3><p>Only a Lead Developer can change your name or role. You can update your bio.</p></div></div>
@@ -219,6 +239,54 @@ export class OrganizationWorkspacePage extends BasePage {
 									</section>
 								</section>
 							</div>
+						</section>
+
+						<section class="workspace-panel workspace-blog-panel" data-workspace-panel="blog" hidden>
+							<header class="workspace-blog-heading"><div><p class="member-workspace-eyebrow">Publishing workspace</p><h1>Articles</h1><p>Draft, review, and publish organization stories.</p></div><button class="member-primary-button" type="button" data-blog-new><i class="fa-solid fa-plus" aria-hidden="true"></i> Write an article</button></header>
+							<p class="workspace-blog-status" data-blog-status role="status" aria-live="polite" hidden></p>
+							<nav class="workspace-blog-filters" aria-label="Filter articles">
+								<button class="is-active" type="button" data-blog-filter="all" aria-pressed="true">All articles</button>
+								<button type="button" data-blog-filter="draft" aria-pressed="false">Drafts</button>
+								<button type="button" data-blog-filter="pending_review" aria-pressed="false">In review</button>
+								<button type="button" data-blog-filter="changes_requested" aria-pressed="false">Changes requested</button>
+								<button type="button" data-blog-filter="published" aria-pressed="false">Published</button>
+								<button type="button" data-blog-filter="archived" aria-pressed="false">Archived</button>
+							</nav>
+							<div class="workspace-blog-layout">
+								<div class="workspace-blog-list" data-blog-list aria-live="polite"><p class="workspace-blog-empty">Loading articles…</p></div>
+							</div>
+							<dialog class="workspace-blog-editor-dialog" data-blog-editor-dialog aria-labelledby="blog-editor-title" aria-describedby="blog-editor-description">
+								<form class="workspace-blog-editor" data-blog-editor>
+									<header class="workspace-blog-editor-header">
+										<div class="workspace-blog-editor-title"><p class="member-workspace-eyebrow" data-blog-editor-mode>New article</p><h2 id="blog-editor-title">Create article</h2><p id="blog-editor-description">Write a clear, useful story for the Kyouroga community.</p></div>
+										<div class="workspace-blog-editor-actions"><button class="member-secondary-button" type="button" data-blog-close>Close</button><button class="member-secondary-button" type="button" data-blog-save>Save draft</button><button class="member-primary-button" type="button" data-blog-submit>Submit for review</button></div>
+									</header>
+									<p class="workspace-blog-editor-status" data-blog-editor-status role="status" aria-live="polite" hidden></p>
+									<div class="workspace-blog-editor-body">
+										<div class="workspace-blog-canvas">
+											<div class="ideas-form-field"><label for="blog-title">Headline</label><input id="blog-title" name="title" maxlength="160" placeholder="Give your article a clear title" required /></div>
+											<div class="workspace-blog-writing-heading"><h3>Article</h3><span>Formatting is applied as you type</span></div>
+											<div class="workspace-blog-toolbar" aria-label="Text formatting">
+												<button type="button" data-blog-format="bold" aria-label="Bold selected text" title="Bold"><strong>B</strong></button>
+												<button type="button" data-blog-format="italic" aria-label="Italicize selected text" title="Italic"><em>I</em></button>
+												<button type="button" data-blog-format="heading" aria-label="Add a heading" title="Heading">H2</button>
+												<button type="button" data-blog-format="blockquote" aria-label="Quote selected line" title="Quote">Quote</button>
+												<button type="button" data-blog-format="ul" aria-label="Add a list item" title="List">List</button>
+												<button type="button" data-blog-format="code" aria-label="Format selected text as code" title="Code">&lt;/&gt;</button>
+											</div>
+											<textarea class="workspace-blog-content" name="content" rows="18" maxlength="60000" aria-label="Article content" placeholder="Start with the idea you want readers to remember…"></textarea>
+											<p class="workspace-blog-writing-hint">Use **bold**, _italic_, # headings, &gt; quotes, - lists, and \`code\` for structure.</p>
+										</div>
+										<aside class="workspace-blog-settings">
+											<section class="workspace-blog-settings-section"><h3>Publishing</h3><p class="workspace-blog-status-badge" data-blog-status-label>Draft</p><label for="blog-author">Author</label><input id="blog-author" name="author_name" data-blog-author readonly /></section>
+											<section class="workspace-blog-settings-section"><h3>Cover image</h3><label for="blog-cover">Image URL</label><input id="blog-cover" name="cover_image_url" type="url" inputmode="url" maxlength="2000" placeholder="https://example.com/image.jpg" /><small>Use a trusted HTTPS image URL.</small></section>
+											<section class="workspace-blog-settings-section"><h3>Classification</h3><label for="blog-category">Category</label><input id="blog-category" name="category" value="Technology" maxlength="50" /><label for="blog-tags">Tags</label><input id="blog-tags" name="tags" maxlength="360" placeholder="open source, software" /><small>Separate up to 12 tags with commas.</small></section>
+											<section class="workspace-blog-settings-section"><h3>Short description</h3><label for="blog-excerpt">Excerpt</label><textarea id="blog-excerpt" name="excerpt" maxlength="300" rows="4" placeholder="Help readers decide what to expect."></textarea><small><span data-blog-excerpt-count>0</span>/300 characters</small></section>
+											<section class="workspace-blog-review-actions" data-blog-review-actions hidden><h3>Review</h3><button class="member-secondary-button" type="button" data-blog-request-changes hidden>Request changes</button><button class="member-primary-button" type="button" data-blog-publish hidden>Publish article</button><button class="member-danger-button" type="button" data-blog-delete hidden>Delete article</button></section>
+										</aside>
+									</div>
+								</form>
+							</dialog>
 						</section>
 
 						<dialog class="workspace-remove-member-dialog" data-account-deletion-dialog aria-labelledby="account-deletion-dialog-title" aria-describedby="account-deletion-dialog-description">

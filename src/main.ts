@@ -20,15 +20,17 @@ void Promise.all([
 	console.error('Could not preload navigation icon fonts.', error);
 });
 
+// This is the entry point for the whole site: find the page container, then choose what to render below.
 const app = document.querySelector<HTMLDivElement>('#app');
 
 if (app) {
+	// Strip trailing slashes so routes such as /projects/ behave the same as /projects.
 	const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
 	const isProjectsPage = currentPath === '/projects';
 	const isAboutPage = currentPath === '/about';
 	const isIdeasPage = currentPath === '/projects/ideas';
 	const isOldWorkspaceRoute = currentPath === '/lead-developers' || currentPath === '/lead-developers/login';
-	const isWorkspaceRoute = isOldWorkspaceRoute || currentPath === '/workspace' || currentPath === '/workspace/login' || currentPath === '/workspace/inbox' || currentPath === '/workspace/settings' || currentPath === '/workspace/management' || currentPath === '/workspace/account';
+	const isWorkspaceRoute = isOldWorkspaceRoute || currentPath === '/workspace' || currentPath === '/workspace/login' || currentPath === '/workspace/inbox' || currentPath === '/workspace/settings' || currentPath.startsWith('/workspace/settings/') || currentPath === '/workspace/management' || currentPath === '/workspace/account' || currentPath === '/workspace/blog';
 	if (isOldWorkspaceRoute) {
 		window.history.replaceState(null, '', '/workspace');
 	}
@@ -45,6 +47,7 @@ if (app) {
 	const openSourcePage = new OpenSourcePage();
 	const simpleKissPage = new SimpleKissPage();
 	const blogPage = new BlogPage();
+	// Each page is responsible for its own markup; this part only decides which page belongs at the current URL.
 	const renderMainContent = () => {
 		if (isProjectsPage) {
 			return projectsPage.render();
@@ -164,6 +167,7 @@ if (app) {
 		`;
 	};
 
+	// Build the shared page shell once, then place the route-specific content in the main area.
 	app.innerHTML = `
 	
 		<!-- Temporary notice: remove this banner when the website is complete. -->
@@ -218,13 +222,13 @@ if (app) {
 			</nav>
 		</header>
 		<div class="mobile-nav-backdrop" aria-hidden="true"></div>
-		<aside class="mobile-nav" aria-label="Mobile navigation" aria-hidden="true">
+		<aside class="mobile-nav" aria-label="Mobile navigation" aria-hidden="true" inert>
 			<div class="mobile-nav-panels">
 				<div class="mobile-nav-links mobile-nav-panel mobile-nav-main-panel">
 					<button class="mobile-nav-link" type="button" data-mobile-panel="projects">Projects <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
 					<button class="mobile-nav-link" type="button" data-mobile-panel="resources" disabled>Resources <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
 				</div>
-				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="projects" aria-hidden="true">
+				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="projects" aria-hidden="true" inert>
 					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/projects/">View all projects <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
 					<p class="mobile-nav-section-title">Projects</p>
 					<a class="mobile-nav-link" href="/projects/featured">Featured projects <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
@@ -232,7 +236,7 @@ if (app) {
 					<a class="mobile-nav-link" href="/projects/#experiments">Experiments <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/projects/ideas" style="border-bottom: none;">Ideas <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 				</div>
-				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="resources" aria-hidden="true">
+				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="resources" aria-hidden="true" inert>
 					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/resource/" data-disabled-nav aria-disabled="true">View all resources <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
 					<p class="mobile-nav-section-title">Resources</p>
 					<a class="mobile-nav-link" href="/resource/#documentation" data-disabled-nav aria-disabled="true">Documentation <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
@@ -413,6 +417,9 @@ if (app) {
 
 	if (isAboutPage) {
 		void initializeAboutDirectory(app);
+	}
+	if (isBlogPage) {
+		blogPage.initialize();
 	}
 	if (isWorkspaceRoute) {
 		const workspaceInbox = initializeWorkspaceInbox(
@@ -899,6 +906,7 @@ if (app) {
 		mobileMenu?.classList.toggle('is-open', isOpen);
 		mobileMenuBackdrop?.classList.toggle('is-visible', isOpen);
 		mobileMenu?.setAttribute('aria-hidden', String(!isOpen));
+		if (mobileMenu) mobileMenu.inert = !isOpen;
 		mobileMenuToggle?.classList.toggle('is-open', isOpen);
 		mobileMenuToggle?.setAttribute('aria-expanded', String(isOpen));
 		mobileMenuToggle?.setAttribute('aria-label', isOpen ? 'Close navigation' : 'Open navigation');
@@ -920,8 +928,12 @@ if (app) {
 	const setMobileNavPanel = (panel: string | null) => {
 		mobileNavPanels?.classList.toggle('is-projects', panel === 'projects');
 		mobileNavPanels?.classList.toggle('is-resources', panel === 'resources');
-		mobileNavPanels?.querySelectorAll<HTMLElement>('[data-mobile-panel-view]').forEach((view) => {
-			view.setAttribute('aria-hidden', String(view.dataset.mobilePanelView !== panel));
+		mobileNavPanels?.querySelectorAll<HTMLElement>('.mobile-nav-panel').forEach((view) => {
+			const isActive = panel === null
+				? view.classList.contains('mobile-nav-main-panel')
+				: view.dataset.mobilePanelView === panel;
+			view.setAttribute('aria-hidden', String(!isActive));
+			view.inert = !isActive;
 		});
 	};
 

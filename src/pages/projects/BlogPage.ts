@@ -1,5 +1,6 @@
 import { BasePage } from '../BasePage';
 
+// The page starts with sample layout markup, then replace it with published posts when the API responds.
 export class BlogPage extends BasePage {
   protected getContent(): string {
     return `
@@ -19,7 +20,7 @@ export class BlogPage extends BasePage {
             </div>
           </article>
 
-          <div class="blog-post-grid" aria-label="Blog posts">
+          <div class="blog-post-grid" aria-label="Blog posts" data-public-blog-grid>
             <article class="blog-post-card">
               <time datetime="2026-11-18">November 18, 2026</time>
               <h2><a href="#">Building Kyouroga in the open</a></h2>
@@ -84,5 +85,36 @@ export class BlogPage extends BasePage {
         </div>
       </div>
     `;
+  }
+
+  public initialize(): void {
+    // Keep fallback cards visible while the request runs; API failures use a simple retry message.
+    const grid = document.querySelector<HTMLElement>('[data-public-blog-grid]');
+    if (!grid) return;
+    void fetch('/api/blog/posts', { credentials: 'same-origin', cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Could not load articles.');
+        return response.json() as Promise<{ posts: Array<{ title: string; slug: string; excerpt: string; published_at: string | null; author_name: string }> }>;
+      })
+      .then(({ posts }) => {
+        // Escape post text before inserting it into the page, even though the API may already validate it.
+        if (!posts.length) {
+          grid.innerHTML = '<article class="blog-post-card"><h2>No published articles yet</h2><p>Published stories will appear here.</p></article>';
+          return;
+        }
+        grid.innerHTML = posts.map((post) => {
+          const date = post.published_at ? new Date(post.published_at) : null;
+          const dateText = date ? date.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : '';
+          const dateTime = date ? date.toISOString().slice(0, 10) : '';
+          const title = post.title.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character] || character);
+          const excerpt = post.excerpt.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character] || character);
+          const author = post.author_name.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character] || character);
+          const slug = post.slug.replace(/[^a-z0-9-]/gi, '');
+          return `<article class="blog-post-card"><time datetime="${dateTime}">${dateText}</time><h2><a href="/blog/${slug}">${title}</a></h2><p>${excerpt}</p><div class="blog-post-authors"><span class="blog-author-avatar" aria-hidden="true">${author.charAt(0).toUpperCase() || 'K'}</span><span>${author}</span></div></article>`;
+        }).join('');
+      })
+      .catch(() => {
+        grid.innerHTML = '<article class="blog-post-card"><h2>Articles unavailable</h2><p>Please try again later.</p></article>';
+      });
   }
 }

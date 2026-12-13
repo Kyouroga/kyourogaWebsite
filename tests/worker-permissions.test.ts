@@ -4,6 +4,7 @@ import worker from '../src/worker';
 const sessionToken = 'a'.repeat(64);
 const targetId = '12345678-1234-1234-1234-123456789012';
 
+// This helper builds a small fake D1 and R2 environment for testing API permission behavior.
 function createEnvironment(
 	role: string,
 	isAdminStaff = false,
@@ -168,6 +169,76 @@ async function hashPassword(password: string, saltHex: string): Promise<string> 
 }
 
 describe('organization member permissions', () => {
+	// Article tests check that each role only sees posts it is allowed to create or manage.
+	it('limits workspace article lists to role-visible posts for non-admin members', async () => {
+		const { environment, preparedStatements } = createEnvironment('Contributor');
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts'), environment);
+		const articleQuery = preparedStatements.find((statement) =>
+			statement.query.includes('FROM blog_posts p JOIN organization_members'),
+		);
+
+		expect(response.status).toBe(200);
+		expect(articleQuery?.query).toContain("p.status = 'published' OR p.author_id = ?");
+		expect(articleQuery?.query).toContain("? = 'Lead Developer' OR ? = 'Developer' OR ? = '1'");
+		expect(articleQuery?.values).toEqual([
+			'87654321-4321-4321-4321-210987654321',
+			'Contributor',
+			'Contributor',
+			'0',
+		]);
+	});
+
+	it('allows Admin Staff to see all actionable workspace articles', async () => {
+		const { environment, preparedStatements } = createEnvironment('Contributor', true);
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts'), environment);
+		const articleQuery = preparedStatements.find((statement) =>
+			statement.query.includes('FROM blog_posts p JOIN organization_members'),
+		);
+
+		expect(response.status).toBe(200);
+		expect(articleQuery?.values).toEqual([
+			'87654321-4321-4321-4321-210987654321',
+			'Contributor',
+			'Contributor',
+			'1',
+		]);
+	});
+
+	it('escapes HTML from article Markdown before storing it', async () => {
+		const { environment, updates } = createEnvironment('Collaborator');
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
+			title: 'Safe article',
+			content_markdown: '<script>alert(1)</script>',
+			excerpt: '',
+			category: 'Technology',
+			tags: [],
+			cover_image_url: null,
+		}), environment);
+		const result = await response.json() as { id: string };
+		const insert = updates.find((statement) => statement.query.includes('INSERT INTO blog_posts'));
+
+		expect(response.status).toBe(201);
+		expect(result.id).toBeTruthy();
+		expect(insert?.values[5]).toContain('&lt;script&gt;');
+		expect(insert?.values[5]).not.toContain('<script>');
+	});
+
+	it('rejects unsafe article cover image protocols', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
+			title: 'Invalid cover',
+			content_markdown: 'Article content',
+			excerpt: '',
+			category: 'Technology',
+			tags: [],
+			cover_image_url: 'javascript:alert(1)',
+		}), environment);
+
+		expect(response.status).toBe(400);
+		expect(updates.some((statement) => statement.query.includes('INSERT INTO blog_posts'))).toBe(false);
+	});
+
+	// Session tests focus on keeping a real signed-in browser active without leaking secret values.
 	it('refreshes authenticated member sessions for another day of activity', async () => {
 		const { environment, preparedStatements } = createEnvironment('Developer');
 		const response = await worker.fetch(memberRequest('/api/member/auth/session'), environment);
@@ -383,6 +454,7 @@ describe('organization member permissions', () => {
 		expect(avatarObjects.has(memberRow.avatar_key)).toBe(false);
 	});
 
+	// Member-management tests make sure only Lead Developers and Admin Staff can make account changes.
 	it('denies member management to accounts without Lead Developer or Admin Staff access', async () => {
 		const { environment, updates } = createEnvironment('Collaborator');
 		const response = await worker.fetch(memberRequest('/api/member/management/members'), environment);
@@ -693,6 +765,7 @@ describe('organization member permissions', () => {
 		expect(getBatchCalls()).toBe(0);
 	});
 
+	// Inbox tests verify that idea access is separate from normal organization membership.
 	it('blocks Contributors from ideas, conversations, and replies', async () => {
 		const { environment, updates } = createEnvironment('Contributor');
 		const ideasResponse = await worker.fetch(memberRequest('/api/member/ideas'), environment);

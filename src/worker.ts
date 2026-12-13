@@ -123,6 +123,7 @@ interface StoredPublicOrganizationMember {
 const ORGANIZATION_ROLES = ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'] as const;
 type OrganizationRole = typeof ORGANIZATION_ROLES[number];
 
+// Email and session constants are kept together so security and timeout values are easy to review.
 interface OutgoingEmail {
 	to: string;
 	subject: string;
@@ -252,6 +253,7 @@ function hasSameOrigin(request: Request, env: WorkerEnvironment): boolean {
 	}
 }
 
+// Limit request bodies before parsing so a large JSON payload cannot be processed without a bound.
 async function readJsonBody(request: Request, maxBytes: number): Promise<unknown | null> {
 	if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
 		return null;
@@ -285,6 +287,7 @@ async function checkRateLimit(binding: RateLimitBinding, key: string): Promise<b
 	}
 }
 
+// Session lookup is the shared gate for member API routes; it turns a cookie into a database member record.
 async function getAuthenticatedMember(request: Request, env: WorkerEnvironment): Promise<OrganizationMemberAccount | null> {
 	const token = getCookie(request, getMemberSessionCookieName(request, env));
 	if (!token || !/^[0-9a-f]{64}$/i.test(token)) {
@@ -376,6 +379,7 @@ function isOrganizationRole(role: unknown): role is OrganizationRole {
 	return typeof role === 'string' && ORGANIZATION_ROLES.some((candidate) => candidate === role);
 }
 
+// These checks are kept separate from the routes so role rules do not get duplicated everywhere.
 function canManageOrganization(member: OrganizationMemberAccount): boolean {
 	return member.role === 'Lead Developer' || member.is_admin_staff;
 }
@@ -1765,7 +1769,352 @@ async function createOrganizationAnnouncement(request: Request, env: WorkerEnvir
 	}
 }
 
+function escapeBlogText(input: string): string {
+	return input.replace(/[&<>"']/g, (character) => ({
+		'&': '&amp;',
+		'<': '&lt;',
+		'>': '&gt;',
+		'"': '&quot;',
+		"'": '&#39;',
+	})[character] || character);
+}
+
+function renderBlogMarkdown(input: string): string {
+	const renderInline = (value: string): string => escapeBlogText(value)
+		.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+		.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+		.replace(/_([^_\n]+)_/g, '<em>$1</em>');
+	const output: string[] = [];
+	let paragraph: string[] = [];
+	let list: string[] = [];
+	let quote: string[] = [];
+	let code: string[] | null = null;
+	const flushParagraph = (): void => {
+		if (!paragraph.length) return;
+		output.push(`<p>${paragraph.map(renderInline).join('<br>')}</p>`);
+		paragraph = [];
+	};
+	const flushList = (): void => {
+		if (!list.length) return;
+		output.push(`<ul>${list.map((item) => `<li>${renderInline(item)}</li>`).join('')}</ul>`);
+		list = [];
+	};
+	const flushQuote = (): void => {
+		if (!quote.length) return;
+		output.push(`<blockquote><p>${quote.map(renderInline).join('<br>')}</p></blockquote>`);
+		quote = [];
+	};
+	for (const line of input.replace(/\r\n?/g, '\n').split('\n')) {
+		if (line.startsWith('```')) {
+			flushParagraph();
+			flushList();
+			flushQuote();
+			if (code) {
+				output.push(`<pre><code>${escapeBlogText(code.join('\n'))}</code></pre>`);
+				code = null;
+			} else {
+				code = [];
+			}
+			continue;
+		}
+		if (code) {
+			code.push(line);
+			continue;
+		}
+		const heading = line.match(/^(#{1,3})\s+(.+)$/);
+		if (heading) {
+			flushParagraph();
+			flushList();
+			flushQuote();
+			const level = heading[1].length;
+			output.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
+		} else if (/^\s*[-*]\s+/.test(line)) {
+			flushParagraph();
+			flushQuote();
+			list.push(line.replace(/^\s*[-*]\s+/, ''));
+		} else if (/^>\s?/.test(line)) {
+			flushParagraph();
+			flushList();
+			quote.push(line.replace(/^>\s?/, ''));
+		} else if (!line.trim()) {
+			flushParagraph();
+			flushList();
+			flushQuote();
+		} else {
+			flushList();
+			flushQuote();
+			paragraph.push(line);
+		}
+	}
+	if (code) output.push(`<pre><code>${escapeBlogText(code.join('\n'))}</code></pre>`);
+	flushParagraph();
+	flushList();
+	flushQuote();
+	return output.join('');
+}
+
+function legacyBlogHtmlToMarkdown(input: string): string {
+	return input
+		.replace(/<(?:script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*(?:script|style|iframe|object|embed)\s*>/gi, '')
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/<br\s*\/?>/gi, '\n')
+		.replace(/<\/(?:p|h[1-6]|li|blockquote|pre)>/gi, '\n\n')
+		.replace(/<li\b[^>]*>/gi, '- ')
+		.replace(/<[^>]*>/g, '')
+		.replace(/&nbsp;/gi, ' ')
+		.replace(/&amp;/gi, '&')
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;|&apos;/gi, "'");
+}
+
+function canCreateBlogPost(member: OrganizationMemberAccount): boolean {
+	return ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(member.role);
+}
+
+function canPublishBlogPost(member: OrganizationMemberAccount): boolean {
+	return member.role === 'Lead Developer' || member.role === 'Developer' || member.is_admin_staff;
+}
+
+function canManageBlogCategories(member: OrganizationMemberAccount): boolean {
+	return member.role === 'Lead Developer' || member.role === 'Developer' || member.is_admin_staff;
+}
+
+function canDeleteBlogPost(member: OrganizationMemberAccount, postAuthorId: string): boolean {
+	return member.role === 'Lead Developer'
+		|| member.is_admin_staff
+		|| member.role === 'Developer'
+		|| postAuthorId === member.id;
+}
+
+function blogSlug(input: string): string {
+	return input.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+		.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100) || 'untitled';
+}
+
+async function getPublicBlogPosts(env: WorkerEnvironment): Promise<Response> {
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			`SELECT p.id, p.title, p.slug, p.excerpt, p.category, p.tags, p.cover_image_url, p.published_at,
+			 m.id AS author_id, m.name AS author_name, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash
+			 FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
+			 WHERE p.status = 'published' ORDER BY p.published_at DESC LIMIT 100`,
+		).all<Record<string, unknown>>();
+		return jsonResponse({ posts: result.results.map((post) => ({
+			...post,
+			tags: typeof post.tags === 'string' ? (() => { try { return JSON.parse(post.tags); } catch { return []; } })() : [],
+		})) }, 200);
+	} catch (error) {
+		console.error('Could not load blog posts.', error);
+		return jsonResponse({ message: 'Blog posts are unavailable right now.' }, 503);
+	}
+}
+
+async function getPublicBlogPost(env: WorkerEnvironment, slug: string): Promise<Response> {
+	try {
+		const post = await env.IDEAS_DB.prepare(
+			`SELECT p.id, p.title, p.slug, p.excerpt, p.content_html, p.category, p.tags, p.cover_image_url, p.published_at,
+			 m.id AS author_id, m.name AS author_name, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash
+			 FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
+			 WHERE p.slug = ? AND p.status = 'published' LIMIT 1`,
+		).bind(slug).first<Record<string, unknown>>();
+		if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
+		post.content_html = renderBlogMarkdown(legacyBlogHtmlToMarkdown(String(post.content_html || '')));
+		let tags: unknown = [];
+		try { tags = JSON.parse(String(post.tags || '[]')); } catch { tags = []; }
+		return jsonResponse({ post: { ...post, tags } }, 200);
+	} catch (error) {
+		console.error('Could not load blog article.', error);
+		return jsonResponse({ message: 'The article is unavailable right now.' }, 503);
+	}
+}
+
+async function getWorkspaceBlogPosts(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			`SELECT p.*, m.name AS author_name FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
+			 WHERE p.status = 'published' OR p.author_id = ? OR ? = 'Lead Developer' OR ? = 'Developer' OR ? = '1'
+			 ORDER BY p.updated_at DESC LIMIT 200`,
+		).bind(member.id, member.role, member.role, member.is_admin_staff ? '1' : '0').all<Record<string, unknown>>();
+		return jsonResponse({ posts: result.results.map((post) => {
+			let tags: unknown = [];
+			try { tags = JSON.parse(String(post.tags || '[]')); } catch { tags = []; }
+			return { ...post, tags };
+		}) }, 200);
+	} catch (error) {
+		console.error('Could not load workspace articles.', error);
+		return jsonResponse({ message: 'Articles are unavailable right now.' }, 503);
+	}
+}
+
+async function createWorkspaceBlogPost(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	if (!canCreateBlogPost(member)) return jsonResponse({ message: 'You do not have permission to create articles.' }, 403);
+	const input = await readJsonBody(request, 100_000);
+	if (typeof input !== 'object' || input === null) return jsonResponse({ message: 'Enter valid article details.' }, 400);
+	const values = input as Record<string, unknown>;
+	const title = typeof values.title === 'string' ? values.title.trim() : '';
+	const contentMarkdown = typeof values.content_markdown === 'string' ? values.content_markdown.trim() : '';
+	const excerpt = typeof values.excerpt === 'string' ? values.excerpt.trim() : '';
+	const categoryInput = typeof values.category === 'string' ? values.category.trim() : 'Technology';
+	const category = canManageBlogCategories(member) ? categoryInput : 'Technology';
+	const tagsInput = Array.isArray(values.tags) ? values.tags : [];
+	const tags = tagsInput.filter((tag): tag is string => typeof tag === 'string').map((tag) => tag.trim()).filter(Boolean);
+	const coverImageUrl = typeof values.cover_image_url === 'string' ? values.cover_image_url.trim() : '';
+	if (title.length < 1 || title.length > 160) return jsonResponse({ message: 'Article titles must be between 1 and 160 characters.' }, 400);
+	if (contentMarkdown.length > 60_000) return jsonResponse({ message: 'Article content must be 60,000 characters or fewer.' }, 400);
+	if (excerpt.length > 300) return jsonResponse({ message: 'Article descriptions must be 300 characters or fewer.' }, 400);
+	if (!category || category.length > 50) return jsonResponse({ message: 'Categories must be between 1 and 50 characters.' }, 400);
+	if (tagsInput.length > 12 || tags.length !== tagsInput.length || tags.some((tag) => tag.length > 30)) {
+		return jsonResponse({ message: 'Use up to 12 tags, each 30 characters or fewer.' }, 400);
+	}
+	if (coverImageUrl.length > 2000) return jsonResponse({ message: 'Cover image URLs must be 2,000 characters or fewer.' }, 400);
+	if (coverImageUrl) {
+		try {
+			const parsedCoverUrl = new URL(coverImageUrl);
+			if (!['http:', 'https:'].includes(parsedCoverUrl.protocol) || parsedCoverUrl.username || parsedCoverUrl.password) {
+				return jsonResponse({ message: 'Cover images must use a valid HTTP or HTTPS URL.' }, 400);
+			}
+		} catch {
+			return jsonResponse({ message: 'Enter a valid HTTP or HTTPS cover image URL.' }, 400);
+		}
+	}
+	const contentHtml = renderBlogMarkdown(contentMarkdown);
+	if (contentHtml.length > 120_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
+	const id = crypto.randomUUID();
+	const now = new Date().toISOString();
+	let slug = blogSlug(title);
+	try {
+		const existing = await env.IDEAS_DB.prepare('SELECT id FROM blog_posts WHERE slug = ? LIMIT 1').bind(slug).first();
+		if (existing) slug = `${slug}-${id.slice(0, 8)}`;
+		await env.IDEAS_DB.prepare(
+			`INSERT INTO blog_posts (id, author_id, title, slug, excerpt, content_html, category, tags, cover_image_url, status, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+		).bind(id, member.id, title, slug, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', now, now).run();
+		return jsonResponse({ message: 'Draft created.', id, slug }, 201);
+	} catch (error) {
+		console.error('Could not create blog article.', error);
+		return jsonResponse({ message: 'The draft could not be created.' }, 503);
+	}
+}
+
+async function updateWorkspaceBlogPost(request: Request, env: WorkerEnvironment, postId: string): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	const post = await env.IDEAS_DB.prepare('SELECT * FROM blog_posts WHERE id = ? LIMIT 1').bind(postId).first<Record<string, string>>();
+	if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
+	const canEdit = member.role === 'Lead Developer' || member.role === 'Developer' || member.is_admin_staff || post.author_id === member.id;
+	if (!canEdit) return jsonResponse({ message: 'You do not have permission to edit this article.' }, 403);
+	const input = await readJsonBody(request, 100_000);
+	if (typeof input !== 'object' || input === null) return jsonResponse({ message: 'Enter valid article details.' }, 400);
+	const values = input as Record<string, unknown>;
+	const title = typeof values.title === 'string' ? values.title.trim() : '';
+	if (title.length < 1 || title.length > 160) return jsonResponse({ message: 'Article titles must be between 1 and 160 characters.' }, 400);
+	const contentMarkdown = typeof values.content_markdown === 'string' ? values.content_markdown.trim() : '';
+	const excerpt = typeof values.excerpt === 'string' ? values.excerpt.trim() : '';
+	const contentHtml = renderBlogMarkdown(contentMarkdown);
+	const category = typeof values.category === 'string' ? values.category.trim() : post.category;
+	if (!canManageBlogCategories(member) && category !== post.category) return jsonResponse({ message: 'You do not have permission to manage categories.' }, 403);
+	const tagsInput = Array.isArray(values.tags) ? values.tags : [];
+	const tags = tagsInput.filter((tag): tag is string => typeof tag === 'string').map((tag) => tag.trim()).filter(Boolean);
+	const coverImageUrl = typeof values.cover_image_url === 'string' ? values.cover_image_url.trim() : '';
+	if (contentMarkdown.length > 60_000 || contentHtml.length > 120_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
+	if (excerpt.length > 300) return jsonResponse({ message: 'Article descriptions must be 300 characters or fewer.' }, 400);
+	if (!category || category.length > 50) return jsonResponse({ message: 'Categories must be between 1 and 50 characters.' }, 400);
+	if (tagsInput.length > 12 || tags.length !== tagsInput.length || tags.some((tag) => tag.length > 30)) {
+		return jsonResponse({ message: 'Use up to 12 tags, each 30 characters or fewer.' }, 400);
+	}
+	if (coverImageUrl.length > 2000) return jsonResponse({ message: 'Cover image URLs must be 2,000 characters or fewer.' }, 400);
+	if (coverImageUrl) {
+		try {
+			const parsedCoverUrl = new URL(coverImageUrl);
+			if (!['http:', 'https:'].includes(parsedCoverUrl.protocol) || parsedCoverUrl.username || parsedCoverUrl.password) {
+				return jsonResponse({ message: 'Cover images must use a valid HTTP or HTTPS URL.' }, 400);
+			}
+		} catch {
+			return jsonResponse({ message: 'Enter a valid HTTP or HTTPS cover image URL.' }, 400);
+		}
+	}
+	const now = new Date().toISOString();
+	try {
+		await env.IDEAS_DB.prepare(
+			`UPDATE blog_posts SET title = ?, excerpt = ?, content_html = ?, category = ?, tags = ?, cover_image_url = ?, updated_at = ? WHERE id = ?`,
+		).bind(title, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', now, postId).run();
+		return jsonResponse({ message: 'Article saved.' }, 200);
+	} catch (error) {
+		console.error('Could not update blog article.', error);
+		return jsonResponse({ message: 'The article could not be saved.' }, 503);
+	}
+}
+
+async function transitionWorkspaceBlogPost(request: Request, env: WorkerEnvironment, postId: string, action: 'submit' | 'publish' | 'archive' | 'request_changes'): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	const post = await env.IDEAS_DB.prepare('SELECT * FROM blog_posts WHERE id = ? LIMIT 1').bind(postId).first<Record<string, string>>();
+	if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
+	const ownsPost = post.author_id === member.id;
+	let status: string | null = null;
+	if (action === 'submit') {
+		if (!ownsPost && member.role !== 'Lead Developer' && member.role !== 'Developer' && !member.is_admin_staff) return jsonResponse({ message: 'You do not have permission to submit this article.' }, 403);
+		status = 'pending_review';
+	} else if (action === 'publish') {
+		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to publish articles.' }, 403);
+		status = 'published';
+	} else if (action === 'archive') {
+		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to archive articles.' }, 403);
+		status = 'archived';
+	} else if (action === 'request_changes') {
+		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to review articles.' }, 403);
+		status = 'changes_requested';
+	}
+	if (!status) return jsonResponse({ message: 'Invalid article action.' }, 400);
+	const now = new Date().toISOString();
+	try {
+		await env.IDEAS_DB.prepare(
+			`UPDATE blog_posts SET status = ?, published_at = ?, updated_at = ? WHERE id = ?`,
+		).bind(status, status === 'published' ? (post.published_at || now) : post.published_at, now, postId).run();
+		const messages: Record<string, string> = { pending_review: 'Submitted for review.', published: 'Article published.', archived: 'Article archived.', changes_requested: 'Changes requested.' };
+		return jsonResponse({ message: messages[action] }, 200);
+	} catch (error) {
+		console.error('Could not transition blog article.', error);
+		return jsonResponse({ message: 'The article status could not be changed.' }, 503);
+	}
+}
+
+async function deleteWorkspaceBlogPost(request: Request, env: WorkerEnvironment, postId: string): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	const post = await env.IDEAS_DB.prepare('SELECT author_id FROM blog_posts WHERE id = ? LIMIT 1').bind(postId).first<{ author_id: string }>();
+	if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
+	if (!canDeleteBlogPost(member, post.author_id)) return jsonResponse({ message: 'You do not have permission to delete this article.' }, 403);
+	await env.IDEAS_DB.prepare('DELETE FROM blog_posts WHERE id = ?').bind(postId).run();
+	return jsonResponse({ message: 'Article deleted.' }, 200);
+}
+
 async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	if (url.pathname === '/api/member/blog/posts') {
+		return request.method === 'GET'
+			? getWorkspaceBlogPosts(request, env)
+			: request.method === 'POST'
+				? createWorkspaceBlogPost(request, env)
+				: apiMethodNotAllowed();
+	}
+	const memberBlogRoute = url.pathname.match(/^\/api\/member\/blog\/posts\/([0-9a-f-]{36})$/i);
+	if (memberBlogRoute) {
+		if (request.method === 'PUT') return updateWorkspaceBlogPost(request, env, memberBlogRoute[1]);
+		if (request.method === 'DELETE') return deleteWorkspaceBlogPost(request, env, memberBlogRoute[1]);
+		return apiMethodNotAllowed();
+	}
+	const memberBlogActionRoute = url.pathname.match(/^\/api\/member\/blog\/posts\/([0-9a-f-]{36})\/(submit|publish|archive|request_changes)$/i);
+	if (memberBlogActionRoute) {
+		return request.method === 'POST'
+			? transitionWorkspaceBlogPost(request, env, memberBlogActionRoute[1], memberBlogActionRoute[2] as 'submit' | 'publish' | 'archive' | 'request_changes')
+			: apiMethodNotAllowed();
+	}
 	if (url.pathname === '/api/member/profile/discord/callback') {
 		return request.method === 'GET' ? completeDiscordConnection(request, env, url) : apiMethodNotAllowed();
 	}
@@ -2449,6 +2798,7 @@ async function handleLegacyLeadApi(request: Request, env: WorkerEnvironment, url
 	return handleOrganizationMemberApi(request, env, memberUrl);
 }
 
+// Worker entry point: scheduled work runs in the background, while fetch handles browser and API requests.
 export default {
 	scheduled(_controller: ScheduledController, env: WorkerEnvironment, context: WorkerExecutionContext): void {
 		context.waitUntil(completeScheduledOrganizationMemberDeletions(env));
@@ -2458,11 +2808,19 @@ export default {
 	},
 	async fetch(request: Request, env: WorkerEnvironment): Promise<Response> {
 		const url = new URL(request.url);
+		// API routes are checked first; anything that remains is passed to the static assets server.
 		if (url.pathname === '/__local/email-previews') {
 			return localEmailPreviewPage(request, env);
 		}
 		if (url.pathname.startsWith('/api/lead/')) {
 			return handleLegacyLeadApi(request, env, url);
+		}
+		if (url.pathname === '/api/blog/posts') {
+			return request.method === 'GET' ? getPublicBlogPosts(env) : apiMethodNotAllowed();
+		}
+		const publicBlogRoute = url.pathname.match(/^\/api\/blog\/posts\/([a-z0-9-]+)$/i);
+		if (publicBlogRoute) {
+			return request.method === 'GET' ? getPublicBlogPost(env, publicBlogRoute[1]) : apiMethodNotAllowed();
 		}
 		if (url.pathname === '/api/about/members') {
 			return request.method === 'GET' ? getPublicOrganizationMembers(env) : apiMethodNotAllowed();

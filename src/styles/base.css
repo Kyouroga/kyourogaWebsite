@@ -1,6 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Montserrat:wght@500;600;700&display=swap');
 @import '@fortawesome/fontawesome-free/css/all.min.css';
 
+/* Base values and browser-wide reset rules are here so shared pages start from the same defaults. */
 :root {
 	--action-button-height: 44px;
 	--action-button-padding-inline: 16px;
@@ -12,6 +13,7 @@
 	background: var(--page);
 }
 
+/* Include padding and borders in element widths; this makes layout sizing easier to predict. */
 * { box-sizing: border-box; }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -44,9 +46,21 @@ a { color: inherit; text-decoration: none; }
 
 a, button { -webkit-tap-highlight-color: transparent; }
 
-a:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
+/* Keep keyboard focus visible without drawing the default focus ring. */
+a:focus-visible,
+button:focus-visible {
+	outline: none !important;
+}
 
-a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+a:focus-visible:not(.workspace-nav-link) {
+	text-decoration: underline;
+	text-decoration-thickness: 2px;
+	text-underline-offset: 3px;
+}
+
+button:focus-visible {
+	box-shadow: inset 0 -2px 0 currentColor !important;
+}
 
 button { font: inherit; }
 

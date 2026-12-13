@@ -52,6 +52,7 @@ function formatDate(timestamp: string): string {
 		: new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
+// Use the server's short message when there is one, otherwise keep a useful local fallback.
 async function responseMessage(response: Response, fallback: string): Promise<string> {
 	try {
 		const apiResponse = await response.json() as ApiMessage;
@@ -64,6 +65,7 @@ async function responseMessage(response: Response, fallback: string): Promise<st
 export interface WorkspaceInboxController {
 	loadSubmissions(preferredIdeaId?: string): Promise<void>;
 	setCanViewIdeas(canView: boolean): void;
+	getUnreadCounts(): { ideas: number; announcements: number };
 	setAnnouncements(
 		announcements: WorkspaceAnnouncement[],
 		onRead: (announcementId: string) => Promise<void>,
@@ -94,11 +96,13 @@ export function initializeWorkspaceInbox(
 		return {
 			loadSubmissions: async () => undefined,
 			setCanViewIdeas: () => undefined,
+			getUnreadCounts: () => ({ ideas: 0, announcements: 0 }),
 			setAnnouncements: () => undefined,
 			clear: () => undefined,
 		};
 	}
 
+	// Track which kind of message is open so the mobile layout and filters stay in sync.
 	let selectedIdeaId = '';
 	let selectedInboxType: 'idea' | 'email' | null = null;
 	let activeFilter: 'all' | 'idea' | 'email' = 'all';
@@ -108,6 +112,7 @@ export function initializeWorkspaceInbox(
 	let announcements: WorkspaceAnnouncement[] = [];
 	let markAnnouncementRead: (announcementId: string) => Promise<void> = async () => undefined;
 
+	// The unread totals feed both the sidebar badge and the inbox filter labels.
 	const updateUnreadCounts = (): void => {
 		const unreadIdeas = canViewIdeas ? submissions.filter((idea) => !idea.is_read).length : 0;
 		const unreadEmails = announcements.filter((announcement) => !announcement.is_read).length;
@@ -239,6 +244,7 @@ export function initializeWorkspaceInbox(
 		}
 	});
 
+	// Emails and submitted ideas share the same list, but they render in slightly different detail views.
 	const renderAnnouncements = (): void => {
 		if (!submissionList) return;
 		submissionList.querySelectorAll('.inbox-announcement-item').forEach((item) => item.remove());
@@ -420,6 +426,7 @@ export function initializeWorkspaceInbox(
 		}
 	};
 
+	// Loading a conversation also marks an unread idea as read after the message itself is received.
 	const loadConversation = async (ideaId: string, markAsRead = false): Promise<void> => {
 		selectedIdeaId = ideaId;
 		selectedInboxType = 'idea';
@@ -573,6 +580,7 @@ export function initializeWorkspaceInbox(
 		replyActions.append(replyStatus, sendButton);
 		replyForm.append(replyLabel, replyNote, replyActions);
 
+		// Replies are sent through the API, then the thread is reloaded to show the saved result.
 		replyForm.addEventListener('submit', async (event) => {
 			event.preventDefault();
 			if (!replyForm.reportValidity()) {
@@ -616,6 +624,7 @@ export function initializeWorkspaceInbox(
 		conversationPanel.append(article);
 	};
 
+	// Fetch the idea list and rebuild the left-hand list while keeping any currently selected message open.
 	const loadSubmissions = async (preferredIdeaId?: string): Promise<void> => {
 		if (!submissionList || !canViewIdeas) {
 			return;
@@ -706,5 +715,14 @@ export function initializeWorkspaceInbox(
 		}
 	};
 
-	return { loadSubmissions, setCanViewIdeas, setAnnouncements, clear };
+	return {
+		loadSubmissions,
+		setCanViewIdeas,
+		getUnreadCounts: () => ({
+			ideas: canViewIdeas ? submissions.filter((idea) => !idea.is_read).length : 0,
+			announcements: announcements.filter((announcement) => !announcement.is_read).length,
+		}),
+		setAnnouncements,
+		clear,
+	};
 }
