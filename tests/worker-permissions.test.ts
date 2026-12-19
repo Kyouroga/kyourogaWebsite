@@ -11,6 +11,7 @@ function createEnvironment(
 	targetRole = 'Developer',
 	passwordCredentials?: { password_salt: string; password_hash: string },
 	deletionRequest?: { member_id: string; status: string },
+	blogPostAuthorId = targetId,
 ) {
 	const updates: Array<{ query: string; values: string[] }> = [];
 	const preparedStatements: Array<{ query: string; values: string[] }> = [];
@@ -66,6 +67,9 @@ function createEnvironment(
 					async first<T>() {
 						if (query.includes('FROM organization_member_sessions')) {
 							return memberRow as T;
+						}
+						if (query.includes('SELECT * FROM blog_posts WHERE id = ?')) {
+							return { id: targetId, author_id: blogPostAuthorId, status: 'published', published_at: null } as T;
 						}
 						if (query.includes('DELETE FROM organization_member_oauth_states')) {
 							return { member_id: memberRow.id } as T;
@@ -169,8 +173,33 @@ async function hashPassword(password: string, saltHex: string): Promise<string> 
 }
 
 describe('organization member permissions', () => {
-	// Article tests check that each role only sees posts it is allowed to create or manage.
-	it('limits workspace article lists to role-visible posts for non-admin members', async () => {
+	it('stores uploaded blog images and serves them publicly with their detected content type', async () => {
+		const { environment, avatarObjects } = createEnvironment('Contributor');
+		const imageBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+		const imageBuffer = new ArrayBuffer(imageBytes.byteLength);
+		new Uint8Array(imageBuffer).set(imageBytes);
+		const upload = await worker.fetch(new Request('https://kyouroga.example/api/member/blog/images', {
+			method: 'PUT',
+			headers: {
+				Cookie: `__Host-kyouroga_member_session=${sessionToken}`,
+				Origin: 'https://kyouroga.example',
+				'Content-Type': 'image/png',
+			},
+			body: imageBuffer,
+		}), environment);
+		expect(upload.status).toBe(201);
+		const { url } = await upload.json() as { url: string };
+		expect(url).toMatch(/^\/api\/blog\/images\/[0-9a-f-]{36}$/i);
+		expect([...avatarObjects.keys()].some((key) => key.startsWith('blog-images/'))).toBe(true);
+
+		const image = await worker.fetch(new Request(`https://kyouroga.example${url}`), environment);
+		expect(image.status).toBe(200);
+		expect(image.headers.get('Content-Type')).toBe('image/png');
+		expect(new Uint8Array(await image.arrayBuffer())).toEqual(imageBytes);
+	});
+
+	// Workspace members can see published and archived posts; private drafts remain role-scoped.
+	it('includes archived posts while limiting private workspace articles for non-admin members', async () => {
 		const { environment, preparedStatements } = createEnvironment('Contributor');
 		const response = await worker.fetch(memberRequest('/api/member/blog/posts'), environment);
 		const articleQuery = preparedStatements.find((statement) =>
@@ -178,7 +207,7 @@ describe('organization member permissions', () => {
 		);
 
 		expect(response.status).toBe(200);
-		expect(articleQuery?.query).toContain("p.status = 'published' OR p.author_id = ?");
+		expect(articleQuery?.query).toContain("p.status = 'published' OR p.status = 'archived' OR p.author_id = ?");
 		expect(articleQuery?.query).toContain("? = 'Lead Developer' OR ? = 'Developer' OR ? = '1'");
 		expect(articleQuery?.values).toEqual([
 			'87654321-4321-4321-4321-210987654321',
@@ -204,6 +233,20 @@ describe('organization member permissions', () => {
 		]);
 	});
 
+	it.each([
+		{ role: 'Lead Developer', isAdminStaff: false, blogPostAuthorId: targetId, allowed: true },
+		{ role: 'Developer', isAdminStaff: false, blogPostAuthorId: targetId, allowed: true },
+		{ role: 'Contributor', isAdminStaff: true, blogPostAuthorId: targetId, allowed: true },
+		{ role: 'Collaborator', isAdminStaff: false, blogPostAuthorId: '87654321-4321-4321-4321-210987654321', allowed: true },
+		{ role: 'Collaborator', isAdminStaff: false, blogPostAuthorId: targetId, allowed: false },
+	])('allows archive for authorized authors and staff ($role, admin: $isAdminStaff, allowed: $allowed)', async ({ role, isAdminStaff, blogPostAuthorId, allowed }) => {
+		const { environment, updates } = createEnvironment(role, isAdminStaff, 'Developer', undefined, undefined, blogPostAuthorId);
+		const response = await worker.fetch(memberRequest(`/api/member/blog/posts/${targetId}/archive`, 'POST'), environment);
+
+		expect(response.status).toBe(allowed ? 200 : 403);
+		expect(updates.some((statement) => statement.query.includes('UPDATE blog_posts SET status = ?'))).toBe(allowed);
+	});
+
 	it('escapes HTML from article Markdown before storing it', async () => {
 		const { environment, updates } = createEnvironment('Collaborator');
 		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
@@ -223,6 +266,48 @@ describe('organization member permissions', () => {
 		expect(insert?.values[5]).not.toContain('<script>');
 	});
 
+	it('preserves bold and list boundaries in imported article HTML', async () => {
+		const contentHtml = '<p><strong>Only this phrase</strong> stays normal after it.</p><ul><li><strong>Bullet label:</strong> normal item text</li></ul><table><thead><tr><th>Topic</th><th>Notes</th></tr></thead><tbody><tr><td>First</td><td>Details</td></tr></tbody></table><p>Text after the list stays outside it.</p>';
+		const { environment, updates } = createEnvironment('Collaborator');
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
+			title: 'Formatting article',
+			content_html: contentHtml,
+			excerpt: '',
+			category: 'Technology',
+			tags: [],
+			cover_image_url: null,
+		}), environment);
+		const insert = updates.find((statement) => statement.query.includes('INSERT INTO blog_posts'));
+
+		expect(response.status).toBe(201);
+		expect(insert?.values[5]).toBe(contentHtml);
+	});
+
+	it.each([
+		{ role: 'Developer', isAdminStaff: false, expectedStatus: 'published' },
+		{ role: 'Lead Developer', isAdminStaff: false, expectedStatus: 'published' },
+		{ role: 'Contributor', isAdminStaff: true, expectedStatus: 'published' },
+		{ role: 'Collaborator', isAdminStaff: false, expectedStatus: 'pending_review' },
+	])('creates blog posts as $expectedStatus for $role (admin staff: $isAdminStaff)', async ({ role, isAdminStaff, expectedStatus }) => {
+		const { environment, updates } = createEnvironment(role, isAdminStaff);
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
+			title: 'Workflow article',
+			content_markdown: 'Article content',
+			excerpt: '',
+			category: 'Technology',
+			tags: [],
+			cover_image_url: null,
+		}), environment);
+		const insert = updates.find((statement) => statement.query.includes('INSERT INTO blog_posts'));
+		const result = await response.json() as { status: string };
+
+		expect(response.status).toBe(201);
+		expect(insert?.values[12]).toBe(expectedStatus);
+		if (expectedStatus === 'published') expect(insert?.values[13]).toEqual(expect.any(String));
+		else expect(insert?.values[13]).toBeNull();
+		expect(result.status).toBe(expectedStatus);
+	});
+
 	it('rejects unsafe article cover image protocols', async () => {
 		const { environment, updates } = createEnvironment('Developer');
 		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
@@ -236,6 +321,21 @@ describe('organization member permissions', () => {
 
 		expect(response.status).toBe(400);
 		expect(updates.some((statement) => statement.query.includes('INSERT INTO blog_posts'))).toBe(false);
+	});
+
+	it('accepts a cover image uploaded to the blog image endpoint', async () => {
+		const { environment, updates } = createEnvironment('Developer');
+		const response = await worker.fetch(memberRequest('/api/member/blog/posts', 'POST', {
+			title: 'Uploaded cover',
+			content_markdown: 'Article content',
+			excerpt: '',
+			category: 'Technology',
+			tags: [],
+			cover_image_url: '/api/blog/images/12345678-1234-1234-1234-123456789012',
+		}), environment);
+
+		expect(response.status).toBe(201);
+		expect(updates.some((statement) => statement.query.includes('INSERT INTO blog_posts'))).toBe(true);
 	});
 
 	// Session tests focus on keeping a real signed-in browser active without leaking secret values.

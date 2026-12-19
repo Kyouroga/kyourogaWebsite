@@ -1,7 +1,7 @@
 import { normalizeProfileLink } from './utils/profileLinks';
 
 interface D1PreparedStatement {
-	bind(...values: string[]): D1PreparedStatement;
+	bind(...values: (string | null)[]): D1PreparedStatement;
 	run(): Promise<{ meta?: { changes?: number } }>;
 	first<T>(): Promise<T | null>;
 	all<T>(): Promise<{ results: T[] }>;
@@ -438,7 +438,7 @@ async function getPublicOrganizationMemberAvatar(env: WorkerEnvironment, memberI
 		if (!member?.avatar_key) {
 			return jsonResponse({ message: 'Profile picture not found.' }, 404);
 		}
-		return await getStoredAvatarResponse(env, member.avatar_key, 'public, max-age=3600');
+		return await getStoredAvatarResponse(env, member.avatar_key, 'public, max-age=0, must-revalidate');
 	} catch (error) {
 		console.error('Could not load a public organization member picture.', error);
 		return jsonResponse({ message: 'Profile picture is unavailable right now.' }, 503);
@@ -481,6 +481,38 @@ async function getPublicOrganizationMembers(env: WorkerEnvironment): Promise<Res
 	} catch (error) {
 		console.error('Could not load public organization member profiles.', error);
 		return jsonResponse({ message: 'Member profiles are unavailable right now.' }, 503);
+	}
+}
+
+async function getWorkspaceBlogAuthors(request: Request, env: WorkerEnvironment): Promise<Response> {
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	try {
+		const result = await env.IDEAS_DB.prepare(
+			'SELECT id, name, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, updated_at, is_public FROM organization_members WHERE is_active = 1 ORDER BY name COLLATE NOCASE',
+		).all<Record<string, unknown>>();
+		return jsonResponse({ authors: result.results.map((author) => {
+			const isCurrentMember = String(author.id) === member.id;
+			const isPublic = author.is_public === 1;
+			let avatarUrl: string | null = null;
+			if (isCurrentMember) {
+				avatarUrl = getMemberAvatarUrl({
+					id: String(author.id),
+					avatar_source: String(author.avatar_source || ''),
+					avatar_key: typeof author.avatar_key === 'string' ? author.avatar_key : undefined,
+					discord_user_id: typeof author.discord_user_id === 'string' ? author.discord_user_id : undefined,
+					discord_avatar_hash: typeof author.discord_avatar_hash === 'string' ? author.discord_avatar_hash : undefined,
+				});
+			} else if (isPublic && author.avatar_source === 'upload' && author.avatar_key) {
+				avatarUrl = `/api/about/member-avatars/${encodeURIComponent(String(author.id))}?v=${encodeURIComponent(String(author.updated_at || ''))}`;
+			} else if (isPublic && author.avatar_source === 'discord' && author.discord_user_id) {
+				avatarUrl = getDiscordAvatarUrl(String(author.discord_user_id), String(author.discord_avatar_hash || ''));
+			}
+			return { name: String(author.name || ''), avatar_url: avatarUrl };
+		}) }, 200);
+	} catch (error) {
+		console.error('Could not load blog author suggestions.', error);
+		return jsonResponse({ message: 'Blog authors are unavailable right now.' }, 503);
 	}
 }
 
@@ -1007,6 +1039,95 @@ async function uploadOrganizationMemberAvatar(request: Request, env: WorkerEnvir
 	} catch (error) {
 		console.error('Could not upload an organization member picture.', error);
 		return jsonResponse({ message: 'Profile picture could not be uploaded right now.' }, 503);
+	}
+}
+
+function getBlogImageContentType(bytes: Uint8Array): string | null {
+	if (bytes.length >= 8
+		&& bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+		&& bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+		return 'image/png';
+	}
+	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+		return 'image/jpeg';
+	}
+	if (bytes.length >= 12
+		&& String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF'
+		&& String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') {
+		return 'image/webp';
+	}
+	if (bytes.length >= 6) {
+		const signature = String.fromCharCode(...bytes.slice(0, 6));
+		if (signature === 'GIF87a' || signature === 'GIF89a') return 'image/gif';
+	}
+	return null;
+}
+
+async function uploadWorkspaceBlogImage(request: Request, env: WorkerEnvironment): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The blog image could not be uploaded.' }, 403);
+	}
+	const member = await requireOrganizationMember(request, env);
+	if (member instanceof Response) return member;
+	if (!canCreateBlogPost(member)) return jsonResponse({ message: 'You do not have permission to upload blog images.' }, 403);
+	if (!env.PROFILE_IMAGES) return jsonResponse({ message: 'Blog image storage is unavailable.' }, 503);
+	const maxBytes = 5 * 1024 * 1024;
+	if (Number(request.headers.get('Content-Length') || 0) > maxBytes) {
+		return jsonResponse({ message: 'Choose an image smaller than 5 MiB.' }, 413);
+	}
+	try {
+		const reader = request.body?.getReader();
+		if (!reader) return jsonResponse({ message: 'Choose a PNG, JPEG, WebP, or GIF image.' }, 400);
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			totalBytes += chunk.value.byteLength;
+			if (totalBytes > maxBytes) {
+				await reader.cancel();
+				return jsonResponse({ message: 'Choose an image smaller than 5 MiB.' }, 413);
+			}
+			chunks.push(chunk.value);
+		}
+		if (!totalBytes) return jsonResponse({ message: 'Choose a PNG, JPEG, WebP, or GIF image.' }, 400);
+		const buffer = new ArrayBuffer(totalBytes);
+		const bytes = new Uint8Array(buffer);
+		let offset = 0;
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		const detectedType = getBlogImageContentType(bytes);
+		const requestedType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+		if (!detectedType || detectedType !== requestedType) {
+			return jsonResponse({ message: 'Upload a valid PNG, JPEG, WebP, or GIF image.' }, 400);
+		}
+		const key = `blog-images/${crypto.randomUUID()}`;
+		await env.PROFILE_IMAGES.put(key, buffer, { httpMetadata: { contentType: detectedType } });
+		return jsonResponse({ url: `/api/blog/images/${key.slice('blog-images/'.length)}` }, 201);
+	} catch (error) {
+		console.error('Could not upload a workspace blog image.', error);
+		return jsonResponse({ message: 'The blog image could not be uploaded right now.' }, 503);
+	}
+}
+
+async function getPublicBlogImage(env: WorkerEnvironment, imageId: string): Promise<Response> {
+	if (!env.PROFILE_IMAGES) return jsonResponse({ message: 'Blog image storage is unavailable.' }, 503);
+	try {
+		const image = await env.PROFILE_IMAGES.get(`blog-images/${imageId}`);
+		if (!image) return jsonResponse({ message: 'Blog image not found.' }, 404);
+		const headers = new Headers({
+			'Cache-Control': 'public, max-age=31536000, immutable',
+			'Content-Type': image.httpMetadata?.contentType || 'application/octet-stream',
+			'X-Content-Type-Options': 'nosniff',
+			'Referrer-Policy': 'no-referrer',
+		});
+		if (image.httpEtag || image.etag) headers.set('ETag', image.httpEtag || image.etag || '');
+		return new Response(image.body, { headers });
+	} catch (error) {
+		console.error('Could not load a blog image.', error);
+		return jsonResponse({ message: 'The blog image is unavailable right now.' }, 503);
 	}
 }
 
@@ -1779,6 +1900,28 @@ function escapeBlogText(input: string): string {
 	})[character] || character);
 }
 
+function sanitizeBlogHtml(input: string): string {
+	let sanitized = input
+		.replace(/<(?:script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*(?:script|style|iframe|object|embed)\s*>/gi, '')
+		.replace(/<\/?(?:span|div|font)\b[^>]*>/gi, '')
+		.replace(/\s(?:on\w+|style)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '');
+	sanitized = sanitized.replace(/<a\b[^>]*>/gi, (tag) => {
+		const href = tag.match(/\bhref="([^"]*)"/i)?.[1] || '';
+		if (!/^https?:\/\//i.test(href)) return '<a>';
+		return `<a href="${escapeBlogText(href)}" target="_blank" rel="noopener noreferrer">`;
+	}).replace(/<img\b[^>]*>/gi, (tag) => {
+		const src = tag.match(/\bsrc="([^"]*)"/i)?.[1] || '';
+		const alt = tag.match(/\balt="([^"]*)"/i)?.[1] || '';
+		if (/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(src)
+			|| /^https?:\/\//i.test(src)
+			|| /^\/api\/blog\/images\/[0-9a-f-]{36}$/i.test(src)) {
+			return `<img src="${escapeBlogText(src)}" alt="${escapeBlogText(alt)}">`;
+		}
+		return '';
+	});
+	return sanitized.replace(/<(?!\/?(?:p\b|br\b|h[1-6]\b|strong\b|b\b|em\b|i\b|u\b|blockquote\b|ul\b|ol\b|li\b|pre\b|code\b|a\b|img\b|table\b|thead\b|tbody\b|tfoot\b|tr\b|th\b|td\b|caption\b|colgroup\b|col\b))[^>]+>/gi, '');
+}
+
 function renderBlogMarkdown(input: string): string {
 	const renderInline = (value: string): string => escapeBlogText(value)
 		.replace(/`([^`\n]+)`/g, '<code>$1</code>')
@@ -1853,24 +1996,8 @@ function renderBlogMarkdown(input: string): string {
 	return output.join('');
 }
 
-function legacyBlogHtmlToMarkdown(input: string): string {
-	return input
-		.replace(/<(?:script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*(?:script|style|iframe|object|embed)\s*>/gi, '')
-		.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/<br\s*\/?>/gi, '\n')
-		.replace(/<\/(?:p|h[1-6]|li|blockquote|pre)>/gi, '\n\n')
-		.replace(/<li\b[^>]*>/gi, '- ')
-		.replace(/<[^>]*>/g, '')
-		.replace(/&nbsp;/gi, ' ')
-		.replace(/&amp;/gi, '&')
-		.replace(/&lt;/gi, '<')
-		.replace(/&gt;/gi, '>')
-		.replace(/&quot;/gi, '"')
-		.replace(/&#39;|&apos;/gi, "'");
-}
-
 function canCreateBlogPost(member: OrganizationMemberAccount): boolean {
-	return ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(member.role);
+	return member.is_admin_staff || ['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(member.role);
 }
 
 function canPublishBlogPost(member: OrganizationMemberAccount): boolean {
@@ -1893,18 +2020,124 @@ function blogSlug(input: string): string {
 		.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100) || 'untitled';
 }
 
+function isValidBlogCoverUrl(value: string): boolean {
+	if (/^\/api\/blog\/images\/[0-9a-f-]{36}$/i.test(value)) return true;
+	try {
+		const parsedUrl = new URL(value);
+		return ['http:', 'https:'].includes(parsedUrl.protocol) && !parsedUrl.username && !parsedUrl.password;
+	} catch {
+		return false;
+	}
+}
+
+interface PublicAuthorProfile {
+	name: string;
+	title: string;
+	profile_links: string[];
+	avatar_url: string | null;
+}
+
+function parseJsonObject(value: unknown): Record<string, string> {
+	if (typeof value !== 'string') return {};
+	try {
+		const parsed = JSON.parse(value);
+		return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+			? Object.fromEntries(Object.entries(parsed).filter(([, photo]) => typeof photo === 'string')) as Record<string, string>
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+function parseAuthorProfiles(value: unknown): Record<string, { title?: string; profile_links?: unknown }> {
+	if (typeof value !== 'string') return {};
+	try {
+		const parsed = JSON.parse(value);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+		const profiles: Record<string, { title?: string; profile_links?: unknown }> = {};
+		for (const [name, profile] of Object.entries(parsed)) {
+			if (profile && typeof profile === 'object' && !Array.isArray(profile)) profiles[name] = profile as { title?: string; profile_links?: unknown };
+		}
+		return profiles;
+	} catch {
+		return {};
+	}
+}
+
+async function getPublishedGuestAuthorPhotos(env: WorkerEnvironment): Promise<Map<string, string>> {
+	const result = await env.IDEAS_DB.prepare(
+		"SELECT author_names, author_photos FROM blog_posts WHERE status = 'published' ORDER BY updated_at DESC, published_at DESC",
+	).all<Record<string, unknown>>();
+	const guestPhotos = new Map<string, string>();
+	for (const post of result.results) {
+		let names: unknown = [];
+		try { names = JSON.parse(String(post.author_names || '[]')); } catch { names = []; }
+		if (!Array.isArray(names)) continue;
+		const photos = parseJsonObject(post.author_photos);
+		for (const name of names) {
+			if (typeof name !== 'string') continue;
+			const normalizedName = name.trim().toLocaleLowerCase();
+			const photo = photos[name];
+			if (normalizedName && photo && !guestPhotos.has(normalizedName)) guestPhotos.set(normalizedName, photo);
+		}
+	}
+	return guestPhotos;
+}
+
 async function getPublicBlogPosts(env: WorkerEnvironment): Promise<Response> {
 	try {
 		const result = await env.IDEAS_DB.prepare(
-			`SELECT p.id, p.title, p.slug, p.excerpt, p.category, p.tags, p.cover_image_url, p.published_at,
+			`SELECT p.id, p.title, p.slug, p.excerpt, p.category, p.tags, p.cover_image_url, p.author_names, p.author_photos, p.author_profiles, p.published_at, p.updated_at,
 			 m.id AS author_id, m.name AS author_name, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash
 			 FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
 			 WHERE p.status = 'published' ORDER BY p.published_at DESC LIMIT 100`,
 		).all<Record<string, unknown>>();
-		return jsonResponse({ posts: result.results.map((post) => ({
-			...post,
-			tags: typeof post.tags === 'string' ? (() => { try { return JSON.parse(post.tags); } catch { return []; } })() : [],
-		})) }, 200);
+		const members = await env.IDEAS_DB.prepare(
+			`SELECT id, name, role, bio, profile_links, public_note, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, is_public, updated_at FROM organization_members WHERE is_active = 1`,
+		).all<Record<string, unknown>>();
+		const memberByName = new Map(members.results.map((member) => [String(member.name || '').trim().toLowerCase(), member]));
+		const guestPhotos = await getPublishedGuestAuthorPhotos(env);
+		return jsonResponse({ posts: result.results.map((post) => {
+			const authorNames: string[] = typeof post.author_names === 'string' ? (() => { try { const parsed = JSON.parse(post.author_names); return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : []; } catch { return []; } })() : [];
+			const authorPhotos = parseJsonObject(post.author_photos);
+			const authorProfiles = parseAuthorProfiles(post.author_profiles);
+			const authorAvatars = authorNames.map((name) => {
+				const member = memberByName.get(name.trim().toLowerCase());
+				if (member?.avatar_source === 'upload' && member.avatar_key && member.is_public === 1) {
+					return { name, avatar_url: `/api/about/member-avatars/${encodeURIComponent(String(member.id))}?v=${encodeURIComponent(String(member.updated_at || ''))}` };
+				}
+				if (member?.avatar_source === 'discord' && member.discord_user_id) {
+					return { name, avatar_url: getDiscordAvatarUrl(String(member.discord_user_id), String(member.discord_avatar_hash || '')) };
+				}
+				if (!member) {
+					const guestPhoto = guestPhotos.get(name.trim().toLocaleLowerCase()) || authorPhotos[name];
+					if (guestPhoto) return { name, avatar_url: guestPhoto };
+				}
+				return { name, avatar_url: null };
+			});
+			const authorProfilesPublic: PublicAuthorProfile[] = authorNames.map((name) => {
+				const member = memberByName.get(name.trim().toLowerCase());
+				const guest = authorProfiles[name] || {};
+				let avatarUrl: string | null = null;
+				if (member?.avatar_source === 'upload' && member.avatar_key && member.is_public === 1) avatarUrl = `/api/about/member-avatars/${encodeURIComponent(String(member.id))}?v=${encodeURIComponent(String(member.updated_at || ''))}`;
+				if (!avatarUrl && member?.avatar_source === 'discord' && member.discord_user_id) avatarUrl = getDiscordAvatarUrl(String(member.discord_user_id), String(member.discord_avatar_hash || ''));
+				if (!member) avatarUrl = guestPhotos.get(name.trim().toLocaleLowerCase()) || authorPhotos[name] || null;
+				const guestLinks = Array.isArray(guest.profile_links) ? guest.profile_links.filter((link): link is string => typeof link === 'string') : [];
+				return {
+					name,
+					title: member ? String(member.role || '') : String(guest.title || ''),
+					profile_links: member ? parseProfileLinks(String(member.profile_links || '[]')) : guestLinks,
+					avatar_url: avatarUrl,
+				};
+			});
+			return {
+				...post,
+				tags: typeof post.tags === 'string' ? (() => { try { return JSON.parse(post.tags); } catch { return []; } })() : [],
+				author_names: authorNames,
+				author_avatars: authorAvatars,
+				author_profiles: authorProfilesPublic,
+			};
+		}) }, 200);
 	} catch (error) {
 		console.error('Could not load blog posts.', error);
 		return jsonResponse({ message: 'Blog posts are unavailable right now.' }, 503);
@@ -1914,16 +2147,51 @@ async function getPublicBlogPosts(env: WorkerEnvironment): Promise<Response> {
 async function getPublicBlogPost(env: WorkerEnvironment, slug: string): Promise<Response> {
 	try {
 		const post = await env.IDEAS_DB.prepare(
-			`SELECT p.id, p.title, p.slug, p.excerpt, p.content_html, p.category, p.tags, p.cover_image_url, p.published_at,
+			`SELECT p.id, p.title, p.slug, p.excerpt, p.content_html, p.category, p.tags, p.cover_image_url, p.author_names, p.author_photos, p.author_profiles, p.published_at, p.updated_at,
 			 m.id AS author_id, m.name AS author_name, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash
 			 FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
 			 WHERE p.slug = ? AND p.status = 'published' LIMIT 1`,
 		).bind(slug).first<Record<string, unknown>>();
 		if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
-		post.content_html = renderBlogMarkdown(legacyBlogHtmlToMarkdown(String(post.content_html || '')));
+		post.content_html = sanitizeBlogHtml(String(post.content_html || ''));
 		let tags: unknown = [];
+		let authorNames: unknown = [];
 		try { tags = JSON.parse(String(post.tags || '[]')); } catch { tags = []; }
-		return jsonResponse({ post: { ...post, tags } }, 200);
+		try { authorNames = JSON.parse(String(post.author_names || '[]')); } catch { authorNames = []; }
+		const authorNameList = Array.isArray(authorNames) ? authorNames.filter((name): name is string => typeof name === 'string') : [];
+		const authorPhotos = parseJsonObject(post.author_photos);
+		const authorProfiles = parseAuthorProfiles(post.author_profiles);
+		const memberResult = await env.IDEAS_DB.prepare(
+			`SELECT id, name, role, bio, profile_links, public_note, avatar_source, avatar_key, discord_user_id, discord_avatar_hash, is_public, updated_at FROM organization_members WHERE is_active = 1`,
+		).all<Record<string, unknown>>();
+		const memberByName = new Map(memberResult.results.map((member) => [String(member.name || '').trim().toLowerCase(), member]));
+		const guestPhotos = await getPublishedGuestAuthorPhotos(env);
+		const authorAvatars = authorNameList.map((name) => {
+			const member = memberByName.get(name.trim().toLowerCase());
+			if (member?.avatar_source === 'upload' && member.avatar_key && member.is_public === 1) return { name, avatar_url: `/api/about/member-avatars/${encodeURIComponent(String(member.id))}?v=${encodeURIComponent(String(member.updated_at || ''))}` };
+			if (member?.avatar_source === 'discord' && member.discord_user_id) return { name, avatar_url: getDiscordAvatarUrl(String(member.discord_user_id), String(member.discord_avatar_hash || '')) };
+			if (!member) {
+				const guestPhoto = guestPhotos.get(name.trim().toLocaleLowerCase()) || authorPhotos[name];
+				if (guestPhoto) return { name, avatar_url: guestPhoto };
+			}
+			return { name, avatar_url: null };
+		});
+		const authorProfilesPublic: PublicAuthorProfile[] = authorNameList.map((name) => {
+			const member = memberByName.get(name.trim().toLowerCase());
+			const guest = authorProfiles[name] || {};
+			let avatarUrl: string | null = null;
+			if (member?.avatar_source === 'upload' && member.avatar_key && member.is_public === 1) avatarUrl = `/api/about/member-avatars/${encodeURIComponent(String(member.id))}?v=${encodeURIComponent(String(member.updated_at || ''))}`;
+			if (!avatarUrl && member?.avatar_source === 'discord' && member.discord_user_id) avatarUrl = getDiscordAvatarUrl(String(member.discord_user_id), String(member.discord_avatar_hash || ''));
+			if (!member) avatarUrl = guestPhotos.get(name.trim().toLocaleLowerCase()) || authorPhotos[name] || null;
+			const guestLinks = Array.isArray(guest.profile_links) ? guest.profile_links.filter((link): link is string => typeof link === 'string') : [];
+			return {
+				name,
+				title: member ? String(member.role || '') : String(guest.title || ''),
+				profile_links: member ? parseProfileLinks(String(member.profile_links || '[]')) : guestLinks,
+				avatar_url: avatarUrl,
+			};
+		});
+		return jsonResponse({ post: { ...post, tags, author_names: authorNameList, author_avatars: authorAvatars, author_profiles: authorProfilesPublic } }, 200);
 	} catch (error) {
 		console.error('Could not load blog article.', error);
 		return jsonResponse({ message: 'The article is unavailable right now.' }, 503);
@@ -1936,13 +2204,15 @@ async function getWorkspaceBlogPosts(request: Request, env: WorkerEnvironment): 
 	try {
 		const result = await env.IDEAS_DB.prepare(
 			`SELECT p.*, m.name AS author_name FROM blog_posts p JOIN organization_members m ON m.id = p.author_id
-			 WHERE p.status = 'published' OR p.author_id = ? OR ? = 'Lead Developer' OR ? = 'Developer' OR ? = '1'
+			 WHERE p.status = 'published' OR p.status = 'archived' OR p.author_id = ? OR ? = 'Lead Developer' OR ? = 'Developer' OR ? = '1'
 			 ORDER BY p.updated_at DESC LIMIT 200`,
 		).bind(member.id, member.role, member.role, member.is_admin_staff ? '1' : '0').all<Record<string, unknown>>();
 		return jsonResponse({ posts: result.results.map((post) => {
 			let tags: unknown = [];
+			let authorNames: unknown = [];
 			try { tags = JSON.parse(String(post.tags || '[]')); } catch { tags = []; }
-			return { ...post, tags };
+			try { authorNames = JSON.parse(String(post.author_names || '[]')); } catch { authorNames = []; }
+			return { ...post, tags, author_names: authorNames, author_photos: parseJsonObject(post.author_photos), author_profiles: parseAuthorProfiles(post.author_profiles) };
 		}) }, 200);
 	} catch (error) {
 		console.error('Could not load workspace articles.', error);
@@ -1954,16 +2224,31 @@ async function createWorkspaceBlogPost(request: Request, env: WorkerEnvironment)
 	const member = await requireOrganizationMember(request, env);
 	if (member instanceof Response) return member;
 	if (!canCreateBlogPost(member)) return jsonResponse({ message: 'You do not have permission to create articles.' }, 403);
-	const input = await readJsonBody(request, 100_000);
+	const input = await readJsonBody(request, 5_000_000);
 	if (typeof input !== 'object' || input === null) return jsonResponse({ message: 'Enter valid article details.' }, 400);
 	const values = input as Record<string, unknown>;
 	const title = typeof values.title === 'string' ? values.title.trim() : '';
 	const contentMarkdown = typeof values.content_markdown === 'string' ? values.content_markdown.trim() : '';
+	const contentHtmlInput = typeof values.content_html === 'string' ? values.content_html : '';
 	const excerpt = typeof values.excerpt === 'string' ? values.excerpt.trim() : '';
 	const categoryInput = typeof values.category === 'string' ? values.category.trim() : 'Technology';
 	const category = canManageBlogCategories(member) ? categoryInput : 'Technology';
 	const tagsInput = Array.isArray(values.tags) ? values.tags : [];
 	const tags = tagsInput.filter((tag): tag is string => typeof tag === 'string').map((tag) => tag.trim()).filter(Boolean);
+	const authorNamesInput = Array.isArray(values.author_names) ? values.author_names : [];
+	const authorNames = authorNamesInput.filter((name): name is string => typeof name === 'string').map((name) => name.trim()).filter(Boolean).slice(0, 10);
+	const authorPhotosInput = values.author_photos && typeof values.author_photos === 'object' && !Array.isArray(values.author_photos) ? values.author_photos as Record<string, unknown> : {};
+	const authorPhotos = Object.fromEntries(Object.entries(authorPhotosInput).filter(([name, url]) => authorNames.some((authorName) => authorName === name) && typeof url === 'string' && isValidBlogCoverUrl(url)).map(([name, url]) => [name, String(url)]));
+	const authorProfilesInput = values.author_profiles && typeof values.author_profiles === 'object' && !Array.isArray(values.author_profiles) ? values.author_profiles as Record<string, unknown> : {};
+	const authorProfiles = Object.fromEntries(Object.entries(authorProfilesInput).map(([name, value]) => {
+		if (!authorNames.includes(name) || !value || typeof value !== 'object' || Array.isArray(value)) return [name, null];
+		const profile = value as Record<string, unknown>;
+		const profileTitle = typeof profile.title === 'string' ? profile.title.trim().slice(0, 100) : '';
+		const profileLinks = Array.isArray(profile.profile_links) ? normalizeProfileLinks(profile.profile_links) : null;
+		return [name, { title: profileTitle, profile_links: profileLinks || [] }];
+	}).filter(([, profile]) => profile !== null));
+	if (!authorNames.includes(member.name)) authorNames.unshift(member.name);
+	if (authorNames.some((name) => name.length > 100)) return jsonResponse({ message: 'Author names must be 100 characters or fewer.' }, 400);
 	const coverImageUrl = typeof values.cover_image_url === 'string' ? values.cover_image_url.trim() : '';
 	if (title.length < 1 || title.length > 160) return jsonResponse({ message: 'Article titles must be between 1 and 160 characters.' }, 400);
 	if (contentMarkdown.length > 60_000) return jsonResponse({ message: 'Article content must be 60,000 characters or fewer.' }, 400);
@@ -1973,32 +2258,27 @@ async function createWorkspaceBlogPost(request: Request, env: WorkerEnvironment)
 		return jsonResponse({ message: 'Use up to 12 tags, each 30 characters or fewer.' }, 400);
 	}
 	if (coverImageUrl.length > 2000) return jsonResponse({ message: 'Cover image URLs must be 2,000 characters or fewer.' }, 400);
-	if (coverImageUrl) {
-		try {
-			const parsedCoverUrl = new URL(coverImageUrl);
-			if (!['http:', 'https:'].includes(parsedCoverUrl.protocol) || parsedCoverUrl.username || parsedCoverUrl.password) {
-				return jsonResponse({ message: 'Cover images must use a valid HTTP or HTTPS URL.' }, 400);
-			}
-		} catch {
-			return jsonResponse({ message: 'Enter a valid HTTP or HTTPS cover image URL.' }, 400);
-		}
+	if (coverImageUrl && !isValidBlogCoverUrl(coverImageUrl)) {
+		return jsonResponse({ message: 'Choose a valid uploaded image or HTTP or HTTPS cover image URL.' }, 400);
 	}
-	const contentHtml = renderBlogMarkdown(contentMarkdown);
-	if (contentHtml.length > 120_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
+	const contentHtml = contentHtmlInput ? sanitizeBlogHtml(contentHtmlInput) : renderBlogMarkdown(contentMarkdown);
+	if (contentHtml.length > 5_000_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
 	const id = crypto.randomUUID();
 	const now = new Date().toISOString();
+	const status = canPublishBlogPost(member) ? 'published' : 'pending_review';
+	const publishedAt = status === 'published' ? now : null;
 	let slug = blogSlug(title);
 	try {
 		const existing = await env.IDEAS_DB.prepare('SELECT id FROM blog_posts WHERE slug = ? LIMIT 1').bind(slug).first();
 		if (existing) slug = `${slug}-${id.slice(0, 8)}`;
 		await env.IDEAS_DB.prepare(
-			`INSERT INTO blog_posts (id, author_id, title, slug, excerpt, content_html, category, tags, cover_image_url, status, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
-		).bind(id, member.id, title, slug, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', now, now).run();
-		return jsonResponse({ message: 'Draft created.', id, slug }, 201);
+			`INSERT INTO blog_posts (id, author_id, title, slug, excerpt, content_html, category, tags, cover_image_url, author_names, author_photos, author_profiles, status, published_at, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		).bind(id, member.id, title, slug, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', JSON.stringify(authorNames), JSON.stringify(authorPhotos), JSON.stringify(authorProfiles), status, publishedAt, now, now).run();
+		return jsonResponse({ message: status === 'published' ? 'Article published.' : 'Article submitted for review.', id, slug, status }, 201);
 	} catch (error) {
 		console.error('Could not create blog article.', error);
-		return jsonResponse({ message: 'The draft could not be created.' }, 503);
+		return jsonResponse({ message: 'The article could not be created.' }, 503);
 	}
 }
 
@@ -2009,41 +2289,49 @@ async function updateWorkspaceBlogPost(request: Request, env: WorkerEnvironment,
 	if (!post) return jsonResponse({ message: 'Article not found.' }, 404);
 	const canEdit = member.role === 'Lead Developer' || member.role === 'Developer' || member.is_admin_staff || post.author_id === member.id;
 	if (!canEdit) return jsonResponse({ message: 'You do not have permission to edit this article.' }, 403);
-	const input = await readJsonBody(request, 100_000);
+	const input = await readJsonBody(request, 5_000_000);
 	if (typeof input !== 'object' || input === null) return jsonResponse({ message: 'Enter valid article details.' }, 400);
 	const values = input as Record<string, unknown>;
 	const title = typeof values.title === 'string' ? values.title.trim() : '';
 	if (title.length < 1 || title.length > 160) return jsonResponse({ message: 'Article titles must be between 1 and 160 characters.' }, 400);
 	const contentMarkdown = typeof values.content_markdown === 'string' ? values.content_markdown.trim() : '';
+	const contentHtmlInput = typeof values.content_html === 'string' ? values.content_html : '';
 	const excerpt = typeof values.excerpt === 'string' ? values.excerpt.trim() : '';
-	const contentHtml = renderBlogMarkdown(contentMarkdown);
+	const contentHtml = contentHtmlInput ? sanitizeBlogHtml(contentHtmlInput) : renderBlogMarkdown(contentMarkdown);
 	const category = typeof values.category === 'string' ? values.category.trim() : post.category;
 	if (!canManageBlogCategories(member) && category !== post.category) return jsonResponse({ message: 'You do not have permission to manage categories.' }, 403);
 	const tagsInput = Array.isArray(values.tags) ? values.tags : [];
 	const tags = tagsInput.filter((tag): tag is string => typeof tag === 'string').map((tag) => tag.trim()).filter(Boolean);
+	const authorNamesInput = Array.isArray(values.author_names) ? values.author_names : [];
+	const authorNames = authorNamesInput.filter((name): name is string => typeof name === 'string').map((name) => name.trim()).filter(Boolean).slice(0, 10);
+	const authorPhotosInput = values.author_photos && typeof values.author_photos === 'object' && !Array.isArray(values.author_photos) ? values.author_photos as Record<string, unknown> : {};
+	const authorPhotos = Object.fromEntries(Object.entries(authorPhotosInput).filter(([name, url]) => authorNames.some((authorName) => authorName === name) && typeof url === 'string' && isValidBlogCoverUrl(url)).map(([name, url]) => [name, String(url)]));
+	const authorProfilesInput = values.author_profiles && typeof values.author_profiles === 'object' && !Array.isArray(values.author_profiles) ? values.author_profiles as Record<string, unknown> : {};
+	const authorProfiles = Object.fromEntries(Object.entries(authorProfilesInput).map(([name, value]) => {
+		if (!authorNames.includes(name) || !value || typeof value !== 'object' || Array.isArray(value)) return [name, null];
+		const profile = value as Record<string, unknown>;
+		const profileTitle = typeof profile.title === 'string' ? profile.title.trim().slice(0, 100) : '';
+		const profileLinks = Array.isArray(profile.profile_links) ? normalizeProfileLinks(profile.profile_links) : null;
+		return [name, { title: profileTitle, profile_links: profileLinks || [] }];
+	}).filter(([, profile]) => profile !== null));
+	if (!authorNames.includes(member.name)) authorNames.unshift(member.name);
+	if (authorNames.some((name) => name.length > 100)) return jsonResponse({ message: 'Author names must be 100 characters or fewer.' }, 400);
 	const coverImageUrl = typeof values.cover_image_url === 'string' ? values.cover_image_url.trim() : '';
-	if (contentMarkdown.length > 60_000 || contentHtml.length > 120_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
+	if (contentMarkdown.length > 60_000 || contentHtml.length > 5_000_000) return jsonResponse({ message: 'Article content is too large to save.' }, 400);
 	if (excerpt.length > 300) return jsonResponse({ message: 'Article descriptions must be 300 characters or fewer.' }, 400);
 	if (!category || category.length > 50) return jsonResponse({ message: 'Categories must be between 1 and 50 characters.' }, 400);
 	if (tagsInput.length > 12 || tags.length !== tagsInput.length || tags.some((tag) => tag.length > 30)) {
 		return jsonResponse({ message: 'Use up to 12 tags, each 30 characters or fewer.' }, 400);
 	}
 	if (coverImageUrl.length > 2000) return jsonResponse({ message: 'Cover image URLs must be 2,000 characters or fewer.' }, 400);
-	if (coverImageUrl) {
-		try {
-			const parsedCoverUrl = new URL(coverImageUrl);
-			if (!['http:', 'https:'].includes(parsedCoverUrl.protocol) || parsedCoverUrl.username || parsedCoverUrl.password) {
-				return jsonResponse({ message: 'Cover images must use a valid HTTP or HTTPS URL.' }, 400);
-			}
-		} catch {
-			return jsonResponse({ message: 'Enter a valid HTTP or HTTPS cover image URL.' }, 400);
-		}
+	if (coverImageUrl && !isValidBlogCoverUrl(coverImageUrl)) {
+		return jsonResponse({ message: 'Choose a valid uploaded image or HTTP or HTTPS cover image URL.' }, 400);
 	}
 	const now = new Date().toISOString();
 	try {
 		await env.IDEAS_DB.prepare(
-			`UPDATE blog_posts SET title = ?, excerpt = ?, content_html = ?, category = ?, tags = ?, cover_image_url = ?, updated_at = ? WHERE id = ?`,
-		).bind(title, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', now, postId).run();
+			`UPDATE blog_posts SET title = ?, excerpt = ?, content_html = ?, category = ?, tags = ?, cover_image_url = ?, author_names = ?, author_photos = ?, author_profiles = ?, updated_at = ? WHERE id = ?`,
+		).bind(title, excerpt, contentHtml, category, JSON.stringify(tags), coverImageUrl || '', JSON.stringify(authorNames), JSON.stringify(authorPhotos), JSON.stringify(authorProfiles), now, postId).run();
 		return jsonResponse({ message: 'Article saved.' }, 200);
 	} catch (error) {
 		console.error('Could not update blog article.', error);
@@ -2059,13 +2347,17 @@ async function transitionWorkspaceBlogPost(request: Request, env: WorkerEnvironm
 	const ownsPost = post.author_id === member.id;
 	let status: string | null = null;
 	if (action === 'submit') {
-		if (!ownsPost && member.role !== 'Lead Developer' && member.role !== 'Developer' && !member.is_admin_staff) return jsonResponse({ message: 'You do not have permission to submit this article.' }, 403);
-		status = 'pending_review';
+		if (canPublishBlogPost(member)) {
+			status = 'published';
+		} else {
+			if (!ownsPost) return jsonResponse({ message: 'You do not have permission to submit this article.' }, 403);
+			status = 'pending_review';
+		}
 	} else if (action === 'publish') {
 		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to publish articles.' }, 403);
 		status = 'published';
 	} else if (action === 'archive') {
-		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to archive articles.' }, 403);
+		if (!canDeleteBlogPost(member, post.author_id)) return jsonResponse({ message: 'You do not have permission to archive articles.' }, 403);
 		status = 'archived';
 	} else if (action === 'request_changes') {
 		if (!canPublishBlogPost(member)) return jsonResponse({ message: 'You do not have permission to review articles.' }, 403);
@@ -2078,7 +2370,7 @@ async function transitionWorkspaceBlogPost(request: Request, env: WorkerEnvironm
 			`UPDATE blog_posts SET status = ?, published_at = ?, updated_at = ? WHERE id = ?`,
 		).bind(status, status === 'published' ? (post.published_at || now) : post.published_at, now, postId).run();
 		const messages: Record<string, string> = { pending_review: 'Submitted for review.', published: 'Article published.', archived: 'Article archived.', changes_requested: 'Changes requested.' };
-		return jsonResponse({ message: messages[action] }, 200);
+		return jsonResponse({ message: messages[status] }, 200);
 	} catch (error) {
 		console.error('Could not transition blog article.', error);
 		return jsonResponse({ message: 'The article status could not be changed.' }, 503);
@@ -2096,6 +2388,9 @@ async function deleteWorkspaceBlogPost(request: Request, env: WorkerEnvironment,
 }
 
 async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {
+	if (url.pathname === '/api/member/blog/images') {
+		return request.method === 'PUT' ? uploadWorkspaceBlogImage(request, env) : apiMethodNotAllowed();
+	}
 	if (url.pathname === '/api/member/blog/posts') {
 		return request.method === 'GET'
 			? getWorkspaceBlogPosts(request, env)
@@ -2149,6 +2444,9 @@ async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironm
 		return request.method === 'POST'
 			? updateOrganizationMemberAvatar(request, env, 'use-discord')
 			: apiMethodNotAllowed();
+	}
+	if (url.pathname === '/api/member/blog/authors') {
+		return request.method === 'GET' ? getWorkspaceBlogAuthors(request, env) : apiMethodNotAllowed();
 	}
 	if (url.pathname === '/api/member/auth/login') {
 		return request.method === 'POST' ? loginOrganizationMember(request, env) : apiMethodNotAllowed();
@@ -2817,6 +3115,10 @@ export default {
 		}
 		if (url.pathname === '/api/blog/posts') {
 			return request.method === 'GET' ? getPublicBlogPosts(env) : apiMethodNotAllowed();
+		}
+		const publicBlogImageRoute = url.pathname.match(/^\/api\/blog\/images\/([0-9a-f-]{36})$/i);
+		if (publicBlogImageRoute) {
+			return request.method === 'GET' ? getPublicBlogImage(env, publicBlogImageRoute[1]) : apiMethodNotAllowed();
 		}
 		const publicBlogRoute = url.pathname.match(/^\/api\/blog\/posts\/([a-z0-9-]+)$/i);
 		if (publicBlogRoute) {

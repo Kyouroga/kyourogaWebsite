@@ -1,4 +1,5 @@
 import type { WorkspaceAnnouncement, WorkspaceInboxController } from './WorkspaceInbox';
+import { applyDirectFontParagraphStyles } from '../utils/blogDocumentFormat';
 import { normalizeProfileLink } from '../utils/profileLinks';
 
 interface OrganizationMember {
@@ -27,6 +28,9 @@ interface BlogPost {
 	id: string;
 	author_id: string;
 	author_name: string;
+	author_names?: string[];
+	author_photos?: Record<string, string>;
+	author_profiles?: Record<string, { title?: string; profile_links?: string[] }>;
 	title: string;
 	slug: string;
 	excerpt: string;
@@ -34,7 +38,7 @@ interface BlogPost {
 	category: string;
 	tags: string[];
 	cover_image_url: string | null;
-	status: 'draft' | 'pending_review' | 'changes_requested' | 'published' | 'archived';
+	status: 'pending_review' | 'changes_requested' | 'published' | 'archived';
 	published_at: string | null;
 	created_at: string;
 	updated_at: string;
@@ -68,6 +72,12 @@ interface WorkspaceSecurityResponse {
 }
 
 type SettingsView = 'profile' | 'account' | 'appearance' | 'password' | 'sessions' | 'security-log';
+type ConfirmationPresentation = {
+	context: string;
+	icon: string;
+	tone: 'accent' | 'warning' | 'danger';
+	action: 'primary' | 'warning' | 'danger';
+};
 
 async function getApiMessage(response: Response, fallback: string): Promise<string> {
 	try {
@@ -134,6 +144,43 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const accountDeletionDialogStatus = app.querySelector<HTMLElement>('[data-account-deletion-dialog-status]');
 	const confirmAccountDeletionButton = app.querySelector<HTMLButtonElement>('[data-confirm-account-deletion]');
 	const dismissAccountDeletionDialogButton = app.querySelector<HTMLButtonElement>('[data-cancel-account-deletion-dialog]');
+	const confirmationDialog = app.querySelector<HTMLDialogElement>('[data-confirmation-dialog]');
+	const confirmationEyebrow = app.querySelector<HTMLElement>('[data-confirmation-eyebrow]');
+	const confirmationIcon = app.querySelector<HTMLElement>('[data-confirmation-icon]');
+	const confirmationTitle = app.querySelector<HTMLElement>('[data-confirmation-title]');
+	const confirmationDescription = app.querySelector<HTMLElement>('[data-confirmation-description]');
+	const confirmationButton = app.querySelector<HTMLButtonElement>('[data-confirmation-confirm]');
+	const confirmWithModal = (title: string, message: string, confirmLabel: string, presentation: ConfirmationPresentation): Promise<boolean> => {
+		if (!confirmationDialog || !confirmationEyebrow || !confirmationIcon || !confirmationTitle || !confirmationDescription || !confirmationButton || confirmationDialog.open) {
+			return Promise.resolve(false);
+		}
+		confirmationDialog.dataset.tone = presentation.tone;
+		confirmationEyebrow.textContent = presentation.context;
+		confirmationIcon.className = `fa-solid ${presentation.icon}`;
+		confirmationTitle.textContent = title;
+		confirmationDescription.textContent = message;
+		confirmationButton.textContent = confirmLabel;
+		confirmationButton.className = {
+			primary: 'member-primary-button',
+			warning: 'member-secondary-button',
+			danger: 'member-danger-button',
+		}[presentation.action];
+		if (presentation.action === 'danger') {
+			const icon = document.createElement('i');
+			icon.className = 'fa-solid fa-trash-can';
+			icon.setAttribute('aria-hidden', 'true');
+			const label = document.createElement('span');
+			label.textContent = confirmLabel;
+			confirmationButton.replaceChildren(icon, label);
+		} else {
+			confirmationButton.textContent = confirmLabel;
+		}
+		confirmationDialog.returnValue = '';
+		return new Promise((resolve) => {
+			confirmationDialog.addEventListener('close', () => resolve(confirmationDialog.returnValue === 'confirm'), { once: true });
+			confirmationDialog.showModal();
+		});
+	};
 	const deletionRequestsCard = app.querySelector<HTMLElement>('[data-deletion-requests-card]');
 	const deletionRequestList = app.querySelector<HTMLElement>('[data-deletion-request-list]');
 	const managedMemberDialog = app.querySelector<HTMLDialogElement>('[data-managed-member-dialog]');
@@ -343,6 +390,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 
 	async function loadSecuritySettings(): Promise<void> {
 		if (!activeSessionsList || !securityEventsList) return;
+		const skeleton = '<article class="workspace-security-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article>';
+		activeSessionsList.innerHTML = skeleton;
+		securityEventsList.innerHTML = skeleton;
 		try {
 			const response = await fetch('/api/member/auth/security', { credentials: 'same-origin', cache: 'no-store' });
 			if (!response.ok) {
@@ -611,7 +661,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	});
 
 	revokeAllSessionsButton?.addEventListener('click', async () => {
-		if (!window.confirm('Sign out all devices, including this one? You will need to sign in again.')) return;
+		if (!await confirmWithModal('Sign out all devices?', 'You will be signed out of every device, including this one. You will need to sign in again.', 'Sign out all devices', {
+			context: 'Session security', icon: 'fa-right-from-bracket', tone: 'accent', action: 'primary',
+		})) return;
 		revokeAllSessionsButton.disabled = true;
 		try {
 			await sendSecurityRequest('/api/member/auth/security/sessions/revoke-all');
@@ -627,6 +679,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		stopSessionActivityTracking();
 		if (!login || !dashboard) return;
 		app.querySelector<HTMLDialogElement>('[data-inbox-compose-dialog]')?.close();
+		confirmationDialog?.close();
 		addMemberDialog?.close();
 		managedMemberDialog?.close();
 		removeMemberDialog?.close();
@@ -800,7 +853,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const fillProfile = (profile: OrganizationMember): void => {
 		currentMember = profile;
 		if (newBlogButton) {
-			newBlogButton.hidden = !['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(profile.role);
+			newBlogButton.hidden = !profile.is_admin_staff && !['Lead Developer', 'Developer', 'Collaborator', 'Contributor'].includes(profile.role);
 		}
 		pendingAvatarSource = profile.avatar_source || '';
 		removeUploadedAvatar = false;
@@ -936,9 +989,6 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		login.hidden = true;
 		dashboard.hidden = false;
 		startSessionActivityTracking();
-		await loadAccountDeletionStatus().catch((error: unknown) => {
-			setStatus(accountDeletionStatus, error instanceof Error ? error.message : 'Could not load your account deletion status.', true);
-		});
 		const currentPath = window.location.pathname.replace(/\/+$/, '');
 		showSection(currentPath === '/workspace/settings' || currentPath.startsWith('/workspace/settings/')
 			? 'profile'
@@ -951,6 +1001,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 						: currentPath === '/workspace/blog'
 							? 'blog'
 							: 'overview');
+		await loadAccountDeletionStatus().catch((error: unknown) => {
+			setStatus(accountDeletionStatus, error instanceof Error ? error.message : 'Could not load your account deletion status.', true);
+		});
 		setStatus(profileStatus, '');
 		setStatus(inboxStatus, '');
 		const avatarResult = new URLSearchParams(window.location.search).get('avatar');
@@ -1137,7 +1190,22 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 	});
 
+	const renderWorkspaceSkeleton = (container: HTMLElement | null, count = 4, variant: 'list' | 'card' = 'list'): void => {
+		if (!container) return;
+		container.innerHTML = Array.from({ length: count }, (_, index) => `
+			<div class="workspace-skeleton-row workspace-skeleton-row--${variant}" aria-hidden="true">
+				${variant === 'card' ? '<span class="workspace-skeleton-block workspace-skeleton-block--wide"></span>' : '<span class="workspace-skeleton-avatar"></span>'}
+				<span class="workspace-skeleton-copy">
+					<span class="workspace-skeleton-line workspace-skeleton-line--title"></span>
+					<span class="workspace-skeleton-line workspace-skeleton-line--short"></span>
+				</span>
+				${index % 2 === 0 ? '<span class="workspace-skeleton-action"></span>' : ''}
+			</div>`).join('');
+	};
+
 	const loadInbox = async (): Promise<void> => {
+		renderWorkspaceSkeleton(app.querySelector<HTMLElement>('[data-inbox-submissions]'), 5);
+		renderWorkspaceSkeleton(app.querySelector<HTMLElement>('[data-workspace-overview-inbox]'), 3);
 		const params = new URLSearchParams(window.location.search);
 		const preferredIdeaId = params.get('idea') || undefined;
 		await inbox.loadSubmissions(preferredIdeaId);
@@ -1175,6 +1243,13 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				throw new Error(await getApiMessage(readResponse, 'Could not update this email.'));
 			}
 		}, currentMember?.role === 'Lead Developer' || currentMember?.is_admin_staff === true);
+		const params = new URLSearchParams(window.location.search);
+		const announcementId = window.location.pathname === '/workspace/inbox' ? params.get('email') : null;
+		if (announcementId && inbox.openAnnouncement(announcementId)) {
+			params.delete('email');
+			const query = params.toString();
+			window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+		}
 	};
 
 	const managedField = <T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
@@ -1384,6 +1459,8 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (!managedMemberSelect || !managedMemberForm) {
 			return;
 		}
+		renderWorkspaceSkeleton(managedMemberOptions, 5);
+		managedMemberOptions?.removeAttribute('hidden');
 		const previouslySelectedId = managedMemberSelect.value;
 		const response = await fetch('/api/member/management/members', { credentials: 'same-origin', cache: 'no-store' });
 		if (response.status === 401) {
@@ -1422,6 +1499,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 
 	const loadManagedDeletionRequests = async (): Promise<void> => {
 		if (!deletionRequestsCard || !deletionRequestList || currentMember?.is_admin_staff !== true) return;
+		deletionRequestList.innerHTML = '<article class="workspace-deletion-request app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-actions"></span></article>';
 		const response = await fetch('/api/member/management/deletion-requests', {
 			credentials: 'same-origin',
 			cache: 'no-store',
@@ -1484,7 +1562,14 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		button.className = className;
 		button.dataset.deletionRequestId = requestId;
 		button.dataset.deletionRequestAction = action;
-		button.textContent = label;
+		if (action === 'delete_now') {
+			const icon = document.createElement('i');
+			icon.className = 'fa-solid fa-trash-can';
+			icon.setAttribute('aria-hidden', 'true');
+			button.append(icon, document.createTextNode(label));
+		} else {
+			button.textContent = label;
+		}
 		return button;
 	};
 
@@ -1576,7 +1661,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (!button || !requestId
 			|| (action !== 'approve' && action !== 'deny' && action !== 'cancel' && action !== 'delete_now')) return;
 		if (action === 'delete_now'
-			&& !window.confirm('Delete this account immediately? The member will lose access and cannot cancel this action.')) return;
+			&& !await confirmWithModal('Delete this account immediately?', 'The member will lose access and cannot cancel this action.', 'Delete account', {
+				context: 'Account deletion', icon: 'fa-triangle-exclamation', tone: 'danger', action: 'danger',
+			})) return;
 		button.disabled = true;
 		setStatus(managementStatus, '');
 		try {
@@ -2055,7 +2142,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		const path = window.location.pathname.replace(/\/+$/, '') || '/workspace';
 		if (path === '/workspace' || path === '/workspace/blog') {
 			tasks.push(loadOverviewAttention().catch((error: unknown) => {
-				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check article actions.', true);
+				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check blog actions.', true);
 			}));
 		}
 		if (currentMember && (currentMember.role === 'Lead Developer' || currentMember.is_admin_staff)) {
@@ -2077,6 +2164,13 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	let activeBlogFilter = 'all';
 	let blogEditorDirty = false;
 	let blogSaving = false;
+	let blogImageUploading = false;
+	let blogAuthorNames: string[] = [];
+	let blogAuthorPhotos: Record<string, string> = {};
+	let blogAuthorProfiles: Record<string, { title: string; profile_links: string[] }> = {};
+	let organizationAuthors: Array<{ name: string; avatar_url?: string | null }> = [];
+	let blogTagNames: string[] = [];
+	let blogArticle: { html: string; fileName?: string } = { html: '' };
 	let workspaceAttentionError: string | null = null;
 	const workspaceAttention = app.querySelector<HTMLElement>('[data-workspace-attention]');
 	const showWorkspaceAttentionMessage = (message: string, isError = false): void => {
@@ -2092,23 +2186,98 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const blogStatus = app.querySelector<HTMLElement>('[data-blog-status]');
 	const blogEditorDialog = app.querySelector<HTMLDialogElement>('[data-blog-editor-dialog]');
 	const blogEditor = app.querySelector<HTMLFormElement>('[data-blog-editor]');
+	const blogPrimaryActionButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-primary-action]') || null;
+	const updateBlogPrimaryActionState = (): void => {
+		if (blogPrimaryActionButton) blogPrimaryActionButton.disabled = activeBlogPost?.status === 'published' && !blogEditorDirty;
+	};
+	const markBlogEditorDirty = (): void => {
+		blogEditorDirty = true;
+		updateBlogPrimaryActionState();
+	};
 	const blogEditorStatus = app.querySelector<HTMLElement>('[data-blog-editor-status]');
-	const blogEditorMode = app.querySelector<HTMLElement>('[data-blog-editor-mode]');
 	const blogEditorTitle = app.querySelector<HTMLElement>('#blog-editor-title');
+	const blogTitleField = blogEditor?.querySelector<HTMLElement>('[data-blog-title-field]') || null;
 	const blogTitle = blogEditor?.querySelector<HTMLInputElement>('input[name="title"]') || null;
-	const blogContent = blogEditor?.querySelector<HTMLTextAreaElement>('textarea[name="content"]') || null;
+	const blogContent = blogEditor?.querySelector<HTMLElement>('[name="content"]') || null;
+	const blogImageInput = blogEditor?.querySelector<HTMLInputElement>('[data-blog-image-input]') || null;
+	const blogDocxInput = blogEditor?.querySelector<HTMLInputElement>('[data-blog-docx-input]') || null;
+	const blogArticleImport = blogEditor?.querySelector<HTMLElement>('[data-blog-article-import]') || null;
 	const blogAuthor = blogEditor?.querySelector<HTMLInputElement>('input[name="author_name"]') || null;
+	const blogAuthorInput = blogAuthor?.closest<HTMLElement>('.workspace-blog-author-input') || null;
+	const blogAuthorSuggestions = blogEditor?.querySelector<HTMLElement>('[data-blog-author-suggestions]') || null;
+	const blogAuthorChips = blogEditor?.querySelector<HTMLElement>('[data-blog-author-chips]') || null;
+	const blogAuthorProfile = blogEditor?.querySelector<HTMLElement>('[data-blog-author-profile]') || null;
+	const blogAuthorProfileName = blogEditor?.querySelector<HTMLElement>('[data-blog-author-profile-name]') || null;
+	const blogAuthorProfileTitle = blogEditor?.querySelector<HTMLInputElement>('[data-blog-author-profile-title]') || null;
+	const blogAuthorProfileLinks = blogEditor ? Array.from(blogEditor.querySelectorAll<HTMLInputElement>('[data-blog-author-profile-link]')) : [];
+	const blogAuthorProfileSave = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-author-profile-save]') || null;
+	const blogAuthorProfileClose = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-author-profile-close]') || null;
+	let activeAuthorProfileName = '';
+	const blogTagChips = blogEditor?.querySelector<HTMLElement>('[data-blog-tag-chips]') || null;
 	const blogCategory = blogEditor?.querySelector<HTMLInputElement>('input[name="category"]') || null;
 	const blogTags = blogEditor?.querySelector<HTMLInputElement>('input[name="tags"]') || null;
 	const blogExcerpt = blogEditor?.querySelector<HTMLTextAreaElement>('textarea[name="excerpt"]') || null;
 	const blogExcerptCount = blogEditor?.querySelector<HTMLElement>('[data-blog-excerpt-count]') || null;
 	const blogCover = blogEditor?.querySelector<HTMLInputElement>('input[name="cover_image_url"]') || null;
-	const blogStatusInput = blogEditor?.querySelector<HTMLInputElement>('input[name="status"]') || null;
+	const blogCoverUpload = blogEditor?.querySelector<HTMLInputElement>('#blog-cover-upload') || null;
+	const blogCoverPreview = blogEditor?.querySelector<HTMLElement>('[data-blog-cover-preview]') || null;
+	const blogCoverImage = blogEditor?.querySelector<HTMLImageElement>('[data-blog-cover-image]') || null;
+	const blogCoverRemove = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-cover-remove]') || null;
 	const blogStatusLabel = blogEditor?.querySelector<HTMLElement>('[data-blog-status-label]') || null;
 	const blogReviewActions = blogEditor?.querySelector<HTMLElement>('[data-blog-review-actions]') || null;
-	const blogPublishButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-publish]') || null;
 	const blogRequestChangesButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-request-changes]') || null;
+	const blogArchiveButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-archive]') || null;
 	const blogDeleteButton = blogEditor?.querySelector<HTMLButtonElement>('[data-blog-delete]') || null;
+
+	const uploadBlogImage = async (bytes: Uint8Array, contentType: string): Promise<string> => {
+		const imageBuffer = new ArrayBuffer(bytes.byteLength);
+		new Uint8Array(imageBuffer).set(bytes);
+		const response = await fetch('/api/member/blog/images', {
+			method: 'PUT',
+			credentials: 'same-origin',
+			headers: { 'Content-Type': contentType },
+			body: imageBuffer,
+		});
+		if (response.status === 401) {
+			app.dispatchEvent(new Event('workspace-session-expired'));
+			throw new Error('Please sign in again to upload blog images.');
+		}
+		if (!response.ok) throw new Error(await getApiMessage(response, 'Could not upload the image.'));
+		const result = await response.json() as { url: string };
+		return result.url;
+	};
+
+	const uploadBlogDocumentImage = async (base64: string, contentType: string): Promise<string> => {
+		const binary = atob(base64);
+		let bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+		let uploadType = contentType.toLowerCase();
+		if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(uploadType)) {
+			const imageBuffer = new ArrayBuffer(bytes.byteLength);
+			new Uint8Array(imageBuffer).set(bytes);
+			const bitmap = await createImageBitmap(new Blob([imageBuffer], { type: contentType }));
+			const canvas = document.createElement('canvas');
+			canvas.width = bitmap.width;
+			canvas.height = bitmap.height;
+			const context = canvas.getContext('2d');
+			if (!context) throw new Error('Could not prepare an embedded Word image for upload.');
+			context.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const png = await new Promise<Blob>((resolve, reject) => {
+				canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not convert an embedded Word image.')), 'image/png');
+			});
+			bytes = new Uint8Array(await png.arrayBuffer());
+			uploadType = 'image/png';
+		}
+		return uploadBlogImage(bytes, uploadType);
+	};
+
+	const renderBlogCoverPreview = (): void => {
+		if (!blogCoverPreview || !blogCoverImage || !blogCover) return;
+		const hasCover = Boolean(blogCover.value);
+		blogCoverPreview.hidden = !hasCover;
+		if (hasCover) blogCoverImage.src = blogCover.value;
+		else blogCoverImage.removeAttribute('src');
+	};
 
 	const renderWorkspaceAttention = (): void => {
 		if (!workspaceAttention) return;
@@ -2120,7 +2289,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		const canReviewPosts = canManageAllPosts || currentMember?.role === 'Developer';
 		const actionablePosts = workspaceBlogPosts.filter((post) => {
 			if (post.status === 'pending_review') return canReviewPosts;
-			if (post.status !== 'draft' && post.status !== 'changes_requested') return false;
+			if (post.status !== 'changes_requested') return false;
 			return canManageAllPosts || post.author_id === currentMember?.id;
 		});
 		const attentionItems: HTMLElement[] = [];
@@ -2141,11 +2310,11 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			item.type = 'button';
 			item.className = 'workspace-overview-attention-item';
 			item.dataset.workspaceAttentionPost = post.id;
-			const action = post.status === 'pending_review'
+				const action = post.status === 'pending_review'
 				? 'Awaiting your review'
 				: post.status === 'changes_requested'
 					? 'Changes requested'
-					: 'Draft';
+						: 'Article update';
 			const title = document.createElement('strong');
 			title.textContent = post.title;
 			const actionLabel = document.createElement('span');
@@ -2182,9 +2351,406 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		workspaceAttention.replaceChildren(...attentionItems);
 	};
 
+	let blogFeedbackTimer: number | null = null;
 	const setBlogFeedback = (message: string, isError = false): void => {
-		setStatus(blogStatus, message, isError);
-		setStatus(blogEditorStatus, message, isError);
+		if (blogFeedbackTimer !== null) {
+			window.clearTimeout(blogFeedbackTimer);
+			blogFeedbackTimer = null;
+		}
+		if (!blogEditorStatus) return;
+		if (!message) {
+			blogEditorStatus.textContent = '';
+			blogEditorStatus.removeAttribute('data-error');
+			if (blogEditorStatus.matches(':popover-open')) blogEditorStatus.hidePopover();
+			return;
+		}
+		blogEditorStatus.textContent = message;
+		if (isError) blogEditorStatus.dataset.error = 'true';
+		else blogEditorStatus.removeAttribute('data-error');
+		if (!blogEditorStatus.matches(':popover-open')) blogEditorStatus.showPopover();
+		if (message.endsWith('…')) return;
+		blogFeedbackTimer = window.setTimeout(() => {
+			if (blogEditorStatus.matches(':popover-open')) blogEditorStatus.hidePopover();
+			blogFeedbackTimer = null;
+		}, isError ? 8000 : 5000);
+	};
+
+	const importBlogDocument = async (file: File): Promise<void> => {
+		if (!file.name.toLowerCase().endsWith('.docx')) {
+			setBlogFeedback('Choose a Microsoft Word .docx file.', true);
+			return;
+		}
+		setBlogFeedback('Checking the Word document…');
+		blogImageUploading = true;
+		try {
+			const [JSZipModule, mammothModule] = await Promise.all([import('jszip'), import('mammoth')]);
+			const arrayBuffer = await file.arrayBuffer();
+			const zip = await JSZipModule.default.loadAsync(arrayBuffer);
+			const documentXml = await zip.file('word/document.xml')?.async('text');
+			const stylesXml = await zip.file('word/styles.xml')?.async('text');
+			if (!documentXml) throw new Error('This file does not contain a Word article body.');
+			const styles = new Map<string, { name: string; size: number | null }>();
+			if (stylesXml) {
+				for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/gi)) {
+					const styleId = match[1];
+					const body = match[2];
+					const name = body.match(/<w:name\b[^>]*w:val="([^"]+)"/i)?.[1] || styleId;
+					const size = body.match(/<w:rPr>[\s\S]*?<w:sz\b[^>]*w:val="(\d+)"/i)?.[1];
+					styles.set(styleId.toLowerCase(), { name, size: size ? Number(size) / 2 : null });
+				}
+			}
+			const issues: string[] = [];
+			const paragraphs = documentXml.match(/<w:p\b[\s\S]*?<\/w:p>/gi) || [];
+			paragraphs.forEach((paragraph, paragraphIndex) => {
+				const styleId = paragraph.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/i)?.[1]?.toLowerCase() || 'normal';
+				const style = styles.get(styleId);
+				const styleName = (style?.name || styleId).toLowerCase();
+				let label = 'Body';
+				let expected = 11;
+				if (styleName.includes('title')) {
+					issues.push(`Paragraph ${paragraphIndex + 1}: remove the Word title and enter it in the Blog title field.`);
+					return;
+				}
+				if (styleName.includes('heading 1') || styleName === 'heading1') { label = 'Heading 1'; expected = 20; }
+				else if (styleName.includes('heading 2') || styleName === 'heading2') { label = 'Heading 2'; expected = 16; }
+				else if (styleName.includes('heading 3') || styleName === 'heading3') { label = 'Heading 3'; expected = 14; }
+				else if (styleName.includes('quote')) { label = 'Quote'; expected = 11; }
+				else if (styleName.includes('code')) { label = 'Code'; expected = 10; }
+				const sizes = Array.from(paragraph.matchAll(/<w:rPr>[\s\S]*?<w:sz\b[^>]*w:val="(\d+)"[\s\S]*?<\/w:rPr>/gi), (match) => Number(match[1]) / 2);
+				for (const size of style?.size ? [style.size, ...sizes] : sizes) {
+					if (size !== expected) issues.push(`Paragraph ${paragraphIndex + 1}: ${label} is ${size} pt; expected ${expected} pt.`);
+				}
+			});
+			const formattingNote = issues.length ? ` Formatting notes: ${issues.slice(0, 6).join(' ')}` : '';
+			const mammoth = mammothModule.default;
+			const result = await mammoth.convertToHtml(
+				{ arrayBuffer },
+				{
+					transformDocument: applyDirectFontParagraphStyles,
+					ignoreEmptyParagraphs: false,
+					styleMap: [
+						"p[style-name='Title'] => !",
+						"p[style-name='Heading 1'] => h2.blog-heading-1:fresh",
+						"p[style-name='Heading 2'] => h3.blog-heading-2:fresh",
+						"p[style-name='Heading 3'] => h4.blog-heading-3:fresh",
+						"p[style-name='Quote'] => blockquote:fresh",
+						"p[style-name='Intense Quote'] => blockquote:fresh",
+						"p[style-name='Code'] => pre:fresh",
+					],
+					convertImage: mammoth.images.imgElement(async (image) => {
+						const base64 = await image.read('base64');
+						const src = await uploadBlogDocumentImage(base64, image.contentType);
+						return { src };
+					}),
+				},
+			);
+			if (!result.value.trim()) throw new Error('The Word document contains no article content.');
+			const importedContent = new DOMParser().parseFromString(result.value, 'text/html');
+			blogArticle.html = importedContent.body.innerHTML;
+			blogArticle.fileName = file.name;
+			renderBlogArticle();
+			markBlogEditorDirty();
+			setBlogFeedback(`Word article imported.${formattingNote}`);
+		} catch (error) {
+			setBlogFeedback(`Import failed. ${error instanceof Error ? error.message : 'Could not read this Word document.'}`, true);
+		} finally {
+			blogImageUploading = false;
+		}
+	};
+
+	const renderBlogArticle = (): void => {
+		if (!blogArticleImport) return;
+		blogArticleImport.replaceChildren();
+		const card = document.createElement('section');
+		card.className = 'workspace-blog-article-card';
+		const header = document.createElement('div');
+		header.className = 'workspace-blog-article-header';
+		const label = document.createElement('strong');
+		label.textContent = 'Main article';
+		header.append(label);
+		const importRow = document.createElement('div');
+		importRow.className = 'workspace-blog-article-import-row';
+		const fileInput = document.createElement('input');
+		fileInput.type = 'file';
+		fileInput.accept = '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+		fileInput.hidden = true;
+		const importButton = document.createElement('button');
+		importButton.type = 'button';
+		importButton.className = 'workspace-blog-import-button';
+		importButton.innerHTML = blogArticle.fileName || blogArticle.html
+			? '<i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i> Replace article content'
+			: '<i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Import Word document';
+		importButton.addEventListener('click', () => fileInput.click());
+		const importNote = document.createElement('small');
+		importNote.className = 'workspace-blog-article-import-note';
+		importNote.textContent = 'The Word document supplies the complete article body.';
+		fileInput.addEventListener('change', () => {
+			const file = fileInput.files?.[0];
+			if (file) void importBlogDocument(file);
+			fileInput.value = '';
+		});
+		importRow.append(importButton, fileInput, importNote);
+		let importedFile: HTMLElement | null = null;
+		if (blogArticle.fileName) {
+			importedFile = document.createElement('div');
+			importedFile.className = 'workspace-blog-imported-file';
+			const fileName = document.createElement('span');
+			fileName.innerHTML = '<i class="fa-solid fa-file-word" aria-hidden="true"></i>';
+			fileName.append(document.createTextNode(` ${blogArticle.fileName}`));
+			const removeFile = document.createElement('button');
+			removeFile.type = 'button';
+			removeFile.innerHTML = '<i class="fa-solid fa-xmark" aria-hidden="true"></i> Remove imported document';
+			removeFile.addEventListener('click', () => {
+				blogArticle.html = '';
+				delete blogArticle.fileName;
+				markBlogEditorDirty();
+				renderBlogArticle();
+				setBlogFeedback('Imported file removed.');
+			});
+			importedFile.append(fileName, removeFile);
+		}
+		card.append(header);
+		if (blogTitleField) card.append(blogTitleField);
+		card.append(importRow);
+		if (importedFile) card.append(importedFile);
+		blogArticleImport.append(card);
+	};
+
+	const compressAuthorPhoto = async (file: File): Promise<Blob> => {
+		const bitmap = await createImageBitmap(file);
+		const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+		const context = canvas.getContext('2d');
+		if (!context) {
+			bitmap.close();
+			throw new Error('Image compression is unavailable in this browser.');
+		}
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		bitmap.close();
+		return await new Promise<Blob>((resolve, reject) => {
+			canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not compress the author photo.')), 'image/webp', 0.82);
+		});
+	};
+
+	const openBlogAuthorProfile = (name: string): void => {
+		activeAuthorProfileName = name;
+		const profile = blogAuthorProfiles[name] || { title: '', profile_links: [] };
+		if (blogAuthorProfileName) blogAuthorProfileName.textContent = name;
+		if (blogAuthorProfileTitle) blogAuthorProfileTitle.value = profile.title;
+		blogAuthorProfileLinks.forEach((input, index) => { input.value = profile.profile_links[index] || ''; });
+		if (blogAuthorProfile) blogAuthorProfile.hidden = false;
+	};
+
+	const findOrganizationAuthor = (name: string): { name: string; avatar_url?: string | null; role?: string; profile_links?: string[] } | null => {
+		const normalizedName = name.trim().toLocaleLowerCase();
+		const profile = organizationAuthors.find((member) => member.name.trim().toLocaleLowerCase() === normalizedName);
+		if (profile) return profile;
+		if (currentMember?.name.trim().toLocaleLowerCase() === normalizedName) return currentMember;
+		return null;
+	};
+
+	const renderBlogAuthorChips = (): void => {
+		if (!blogAuthorChips) return;
+		blogAuthorChips.replaceChildren(...blogAuthorNames.map((name, index) => {
+			const chip = document.createElement('span');
+			chip.className = 'workspace-blog-chip';
+			const organizationAuthor = findOrganizationAuthor(name);
+			const photo = document.createElement('span');
+			photo.className = 'workspace-blog-author-photo';
+			const photoUrl = organizationAuthor?.avatar_url || blogAuthorPhotos[name];
+			if (photoUrl) {
+				const image = document.createElement('img');
+				image.src = photoUrl;
+				image.alt = '';
+				image.loading = 'lazy';
+				image.decoding = 'async';
+				photo.append(image);
+			} else {
+				photo.textContent = name.charAt(0).toUpperCase() || 'A';
+			}
+			const label = document.createElement('span');
+			label.textContent = name;
+			const registered = Boolean(organizationAuthor);
+			const authorControls: HTMLElement[] = [];
+			if (!registered) {
+				const upload = document.createElement('button');
+				upload.type = 'button';
+				upload.className = 'workspace-blog-author-photo-upload';
+				upload.innerHTML = '<i class="fa-solid fa-camera" aria-hidden="true"></i>';
+				upload.setAttribute('aria-label', `Upload photo for ${name}`);
+				const fileInput = document.createElement('input');
+				fileInput.type = 'file';
+				fileInput.accept = 'image/png,image/jpeg,image/webp';
+				fileInput.hidden = true;
+				upload.addEventListener('click', () => fileInput.click());
+				fileInput.addEventListener('change', async () => {
+					const file = fileInput.files?.[0];
+					if (!file) return;
+					if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+						setBlogFeedback('Choose a PNG, JPEG, or WebP author photo smaller than 5 MiB.', true);
+						fileInput.value = '';
+						return;
+					}
+					try {
+						const compressed = await compressAuthorPhoto(file);
+						const url = await uploadBlogImage(new Uint8Array(await compressed.arrayBuffer()), 'image/webp');
+						blogAuthorPhotos[name] = url;
+						markBlogEditorDirty();
+						renderBlogAuthorChips();
+						setBlogFeedback('Author photo uploaded and compressed.');
+					} catch (error) {
+						setBlogFeedback(error instanceof Error ? error.message : 'Could not upload the author photo.', true);
+					} finally {
+						fileInput.value = '';
+					}
+				});
+				authorControls.push(upload, fileInput);
+			}
+			const details = document.createElement('button');
+			details.type = 'button';
+			details.className = 'workspace-blog-author-profile-edit';
+			details.innerHTML = '<i class="fa-solid fa-sliders" aria-hidden="true"></i>';
+			details.setAttribute('aria-label', `Edit profile for ${name}`);
+			if (!registered) details.addEventListener('click', () => openBlogAuthorProfile(name));
+			if (registered) details.hidden = true;
+			chip.append(photo, label, ...authorControls, details);
+			const remove = document.createElement('button');
+			remove.type = 'button';
+			remove.textContent = '×';
+			remove.setAttribute('aria-label', `Remove ${name}`);
+			remove.addEventListener('click', () => {
+				blogAuthorNames.splice(index, 1);
+				renderBlogAuthorChips();
+				markBlogEditorDirty();
+			});
+			chip.append(remove);
+			return chip;
+		}));
+	};
+
+	const findSavedBlogAuthor = (name: string): { name: string; photo?: string; profile?: { title?: string; profile_links?: string[] } } | null => {
+		const normalizedName = name.trim().toLocaleLowerCase();
+		for (const post of workspaceBlogPosts) {
+			const savedName = (post.author_names?.length ? post.author_names : [post.author_name])
+				.find((authorName) => authorName.trim().toLocaleLowerCase() === normalizedName);
+			if (!savedName) continue;
+			const savedProfileName = Object.keys(post.author_profiles || {}).find((authorName) => authorName.trim().toLocaleLowerCase() === normalizedName);
+			const savedPhotoName = Object.keys(post.author_photos || {}).find((authorName) => authorName.trim().toLocaleLowerCase() === normalizedName);
+			return {
+				name: savedName,
+				photo: savedPhotoName ? post.author_photos?.[savedPhotoName] : undefined,
+				profile: savedProfileName ? post.author_profiles?.[savedProfileName] : undefined,
+			};
+		}
+		return null;
+	};
+
+	function addBlogAuthor(value = blogAuthor?.value || ''): void {
+		const name = value.trim();
+		if (!name || name.length > 100) return;
+		const organizationAuthor = findOrganizationAuthor(name);
+		const savedAuthor = findSavedBlogAuthor(name);
+		const authorName = organizationAuthor?.name || savedAuthor?.name || name;
+		if (!blogAuthorNames.some((author) => author.toLocaleLowerCase() === authorName.toLocaleLowerCase()) && blogAuthorNames.length < 10) {
+			blogAuthorNames.push(authorName);
+			if (!organizationAuthor && savedAuthor?.photo) blogAuthorPhotos[authorName] = savedAuthor.photo;
+			if (savedAuthor?.profile) {
+				blogAuthorProfiles[authorName] = {
+					title: savedAuthor.profile.title || '',
+					profile_links: [...(savedAuthor.profile.profile_links || [])],
+				};
+			}
+			renderBlogAuthorChips();
+			markBlogEditorDirty();
+		}
+		if (blogAuthor) blogAuthor.value = '';
+		renderBlogAuthorSuggestions();
+	}
+
+	const renderBlogAuthorSuggestions = (): void => {
+		if (!blogAuthorSuggestions) return;
+		const query = blogAuthor?.value.trim().toLocaleLowerCase() || '';
+		const availableNames = new Map<string, string>();
+		for (const name of [
+			...organizationAuthors.map((profile) => profile.name),
+			...(currentMember ? [currentMember.name] : []),
+			...workspaceBlogPosts.flatMap((post) => post.author_names?.length ? post.author_names : [post.author_name]),
+		]) {
+			const normalizedName = name.trim().toLocaleLowerCase();
+			if (normalizedName && !availableNames.has(normalizedName)) availableNames.set(normalizedName, name.trim());
+		}
+		const suggestions = query.length > 0
+			? [...availableNames.values()]
+				.filter((name) => name && name.toLocaleLowerCase().includes(query) && !blogAuthorNames.some((author) => author.toLocaleLowerCase() === name.toLocaleLowerCase()))
+				.slice(0, 6)
+			: [];
+		blogAuthorSuggestions.replaceChildren(...suggestions.map((name) => {
+			const option = document.createElement('button');
+			option.type = 'button';
+			option.className = 'workspace-blog-author-suggestion';
+			option.setAttribute('role', 'option');
+			option.addEventListener('mousedown', (event) => event.preventDefault());
+			const organizationAuthor = findOrganizationAuthor(name);
+			const savedAuthor = findSavedBlogAuthor(name);
+			const avatarUrl = organizationAuthor?.avatar_url || savedAuthor?.photo;
+			if (avatarUrl) {
+				const avatar = document.createElement('img');
+				avatar.src = avatarUrl;
+				avatar.alt = '';
+				avatar.loading = 'lazy';
+				avatar.decoding = 'async';
+				avatar.className = 'workspace-blog-author-suggestion-avatar';
+				option.append(avatar);
+			}
+			const label = document.createElement('span');
+			label.textContent = name;
+			option.append(label);
+			option.addEventListener('click', () => addBlogAuthor(name));
+			return option;
+		}));
+		blogAuthorSuggestions.hidden = suggestions.length === 0;
+	};
+
+	blogAuthor?.addEventListener('input', renderBlogAuthorSuggestions);
+	blogAuthor?.addEventListener('focus', renderBlogAuthorSuggestions);
+	blogAuthor?.addEventListener('blur', (event) => {
+		if (event.relatedTarget instanceof Node && blogAuthorInput?.contains(event.relatedTarget)) return;
+		window.setTimeout(() => {
+			if (!blogAuthorInput?.contains(document.activeElement) && blogAuthorSuggestions) blogAuthorSuggestions.hidden = true;
+		}, 120);
+	});
+
+	const renderBlogTagChips = (): void => {
+		if (!blogTagChips) return;
+		blogTagChips.replaceChildren(...blogTagNames.map((tag, index) => {
+			const chip = document.createElement('span');
+			chip.className = 'workspace-blog-chip';
+			chip.append(document.createTextNode(tag));
+			const remove = document.createElement('button');
+			remove.type = 'button';
+			remove.textContent = '×';
+			remove.setAttribute('aria-label', `Remove ${tag}`);
+			remove.addEventListener('click', () => {
+				blogTagNames.splice(index, 1);
+				renderBlogTagChips();
+				markBlogEditorDirty();
+			});
+			chip.append(remove);
+			return chip;
+		}));
+	};
+
+	const addBlogTag = (): void => {
+		const tag = blogTags?.value.trim() || '';
+		if (!tag || tag.length > 30) return;
+		if (!blogTagNames.some((existing) => existing.toLowerCase() === tag.toLowerCase()) && blogTagNames.length < 12) {
+			blogTagNames.push(tag);
+			renderBlogTagChips();
+			markBlogEditorDirty();
+		}
+		if (blogTags) blogTags.value = '';
 	};
 
 	const markdownFromStoredHtml = (contentHtml: string): string => contentHtml
@@ -2206,16 +2772,15 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (!visible.length) {
 			const empty = document.createElement('p');
 			empty.className = 'workspace-blog-empty';
-			empty.textContent = workspaceBlogPosts.length ? 'No articles match this filter.' : 'No articles yet. Start with a draft when you’re ready.';
+			empty.textContent = workspaceBlogPosts.length ? 'No blogs match this filter.' : 'No blogs yet. Write your first article to get started.';
 			blogList.replaceChildren(empty);
 			return;
 		}
 		const statusColors: Record<BlogPost['status'], string> = {
-			draft: 'var(--muted)',
 			pending_review: 'var(--accent)',
 			changes_requested: 'var(--error)',
 			published: 'var(--success)',
-			archived: 'var(--muted)',
+			archived: 'var(--warning)',
 		};
 		const cards = visible.map((post) => {
 			const card = document.createElement('button');
@@ -2225,10 +2790,19 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			card.style.setProperty('--blog-status-color', statusColors[post.status]);
 			const cover = document.createElement('span');
 			cover.className = 'workspace-blog-card-cover';
-			const coverIcon = document.createElement('i');
-			coverIcon.className = post.cover_image_url ? 'fa-regular fa-image' : 'fa-regular fa-newspaper';
-			coverIcon.setAttribute('aria-hidden', 'true');
-			cover.append(coverIcon);
+			if (post.cover_image_url) {
+				const coverImage = document.createElement('img');
+				coverImage.src = post.cover_image_url;
+				coverImage.decoding = 'async';
+				coverImage.alt = '';
+				coverImage.loading = 'lazy';
+				cover.append(coverImage);
+			} else {
+				const coverIcon = document.createElement('i');
+				coverIcon.className = 'fa-regular fa-newspaper';
+				coverIcon.setAttribute('aria-hidden', 'true');
+				cover.append(coverIcon);
+			}
 			const copy = document.createElement('span');
 			copy.className = 'workspace-blog-card-copy';
 			const meta = document.createElement('span');
@@ -2243,10 +2817,10 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			const title = document.createElement('strong');
 			title.textContent = post.title;
 			const excerpt = document.createElement('small');
-			excerpt.textContent = post.excerpt || 'No article description yet.';
+			excerpt.textContent = post.excerpt || 'No blog description yet.';
 			const author = document.createElement('span');
 			author.className = 'workspace-blog-card-author';
-			author.textContent = post.author_name;
+			author.textContent = post.author_names?.length ? post.author_names.join(', ') : post.author_name;
 			copy.append(meta, title, excerpt, author);
 			const arrow = document.createElement('i');
 			arrow.className = 'workspace-blog-card-arrow fa-solid fa-arrow-up-right-from-square';
@@ -2257,51 +2831,114 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		blogList.replaceChildren(...cards);
 	};
 
+	blogAuthorProfileClose?.addEventListener('click', () => {
+		if (blogAuthorProfile) blogAuthorProfile.hidden = true;
+	});
+	blogEditorDialog?.addEventListener('close', () => {
+		if (blogAuthorProfile) blogAuthorProfile.hidden = true;
+		if (blogAuthorSuggestions) blogAuthorSuggestions.hidden = true;
+		activeAuthorProfileName = '';
+	});
+	blogAuthorProfileSave?.addEventListener('click', () => {
+		if (!activeAuthorProfileName) return;
+		blogAuthorProfiles[activeAuthorProfileName] = {
+			title: blogAuthorProfileTitle?.value.trim() || '',
+			profile_links: blogAuthorProfileLinks.map((input) => input.value.trim()).filter(Boolean).slice(0, 4),
+		};
+		markBlogEditorDirty();
+		if (blogAuthorProfile) blogAuthorProfile.hidden = true;
+		setBlogFeedback('Author details saved to this article.');
+	});
+
 	const loadBlogPosts = async (): Promise<void> => {
+		renderWorkspaceSkeleton(blogList, 6, 'card');
 		const response = await fetch('/api/member/blog/posts', { credentials: 'same-origin', cache: 'no-store' });
-		if (!response.ok) throw new Error(await getApiMessage(response, 'Could not load articles.'));
+		if (!response.ok) throw new Error(await getApiMessage(response, 'Could not load blogs.'));
 		const result = await response.json() as { posts: BlogPost[] };
 		workspaceBlogPosts = result.posts;
+		try {
+			const authorsResponse = await fetch('/api/member/blog/authors', { credentials: 'same-origin', cache: 'no-store' });
+			if (authorsResponse.ok) {
+				const authorsResult = await authorsResponse.json() as { authors?: Array<{ name: string; avatar_url?: string | null }> };
+				organizationAuthors = authorsResult.authors || [];
+			}
+		} catch {
+			organizationAuthors = [];
+		}
 		renderBlogPosts();
 		renderWorkspaceAttention();
 	};
 
 	const loadOverviewAttention = async (): Promise<void> => {
-		showWorkspaceAttentionMessage('Checking for article actions…');
+		const attention = app.querySelector<HTMLElement>('[data-workspace-attention]');
+		if (attention) {
+			attention.innerHTML = '<div class="workspace-skeleton-row" aria-hidden="true"><span class="workspace-skeleton-copy"><span class="workspace-skeleton-line workspace-skeleton-line--title"></span><span class="workspace-skeleton-line workspace-skeleton-line--short"></span></span></div>';
+		}
+
 		await loadBlogPosts();
 	};
 
 	const openBlogEditor = (post: BlogPost | null = null): void => {
 		activeBlogPost = post;
 		blogEditorDirty = false;
+		updateBlogPrimaryActionState();
 		if (blogEditor) blogEditor.reset();
 		if (blogTitle) blogTitle.value = post?.title || '';
-		if (blogContent) blogContent.value = post?.content_html ? markdownFromStoredHtml(post.content_html) : '';
-		if (blogAuthor) blogAuthor.value = post?.author_name || currentMember?.name || '';
+		let articleHtml = post?.content_html || '';
+		if (articleHtml) {
+			const parsedContent = new DOMParser().parseFromString(articleHtml, 'text/html');
+			const firstElement = parsedContent.body.firstElementChild;
+			if (firstElement?.tagName === 'H2' && firstElement.classList.length === 0) {
+				const normalizedHeading = (firstElement.textContent || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+				const duplicateHeading = firstElement.nextElementSibling;
+				if (normalizedHeading && duplicateHeading && /^H[1-6]$/i.test(duplicateHeading.tagName)
+					&& (duplicateHeading.textContent || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase() === normalizedHeading) {
+					duplicateHeading.remove();
+				}
+				articleHtml = parsedContent.body.innerHTML;
+			}
+		}
+		blogArticle = { html: articleHtml };
+		renderBlogArticle();
+		if (blogAuthor) blogAuthor.value = '';
+		blogAuthorNames = post?.author_names?.length ? [...post.author_names] : [post?.author_name || currentMember?.name || ''].filter(Boolean);
+		blogAuthorPhotos = post?.author_photos && typeof post.author_photos === 'object' ? { ...post.author_photos } : {};
+		blogAuthorProfiles = {};
+		for (const [name, profile] of Object.entries(post?.author_profiles || {})) {
+			blogAuthorProfiles[name] = {
+				title: typeof profile?.title === 'string' ? profile.title : '',
+				profile_links: Array.isArray(profile?.profile_links) ? [...profile.profile_links] : [],
+			};
+		}
+		renderBlogAuthorChips();
 		if (blogCategory) blogCategory.value = post?.category || 'Technology';
-		if (blogTags) blogTags.value = post?.tags?.join(', ') || '';
+		blogTagNames = post?.tags ? [...post.tags] : [];
+		renderBlogTagChips();
+		if (blogTags) blogTags.value = '';
 		if (blogExcerpt) blogExcerpt.value = post?.excerpt || '';
 		if (blogExcerptCount) blogExcerptCount.textContent = String(blogExcerpt?.value.length || 0);
 		if (blogCover) blogCover.value = post?.cover_image_url || '';
-		const statusLabel = post ? post.status.replace(/_/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()) : 'Draft';
-		if (blogStatusInput) blogStatusInput.value = statusLabel;
+		if (blogCoverUpload) blogCoverUpload.value = '';
+		renderBlogCoverPreview();
+		const statusLabel = post ? post.status.replace(/_/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()) : 'Not published';
 		if (blogStatusLabel) blogStatusLabel.textContent = statusLabel;
-		if (blogEditorMode) blogEditorMode.textContent = post ? 'Edit article' : 'New article';
-		if (blogEditorTitle) blogEditorTitle.textContent = post ? 'Edit article' : 'Create article';
+		if (blogEditorTitle) blogEditorTitle.textContent = post ? 'Edit blog' : 'Create a blog';
 		const canPublish = Boolean(currentMember && (currentMember.role === 'Lead Developer' || currentMember.role === 'Developer' || currentMember.is_admin_staff));
 		const canEdit = Boolean(post && (post.author_id === currentMember?.id || canPublish));
 		const canManageCategories = canPublish;
+		if (blogCoverUpload) blogCoverUpload.disabled = Boolean(post && !canEdit);
+		if (blogCoverRemove) blogCoverRemove.hidden = !blogCover?.value || Boolean(post && !canEdit);
 		if (blogTitle) blogTitle.readOnly = Boolean(post && !canEdit);
-		if (blogContent) blogContent.readOnly = Boolean(post && !canEdit);
 		if (blogTags) blogTags.readOnly = Boolean(post && !canEdit);
 		if (blogExcerpt) blogExcerpt.readOnly = Boolean(post && !canEdit);
 		if (blogCover) blogCover.readOnly = Boolean(post && !canEdit);
 		if (blogCategory) blogCategory.readOnly = !canManageCategories;
-		for (const selector of ['[data-blog-save]', '[data-blog-submit]']) {
-			const button = blogEditor?.querySelector<HTMLButtonElement>(selector);
-			if (button) button.hidden = Boolean(post && !canEdit);
+		const primaryActionButton = blogPrimaryActionButton;
+		if (primaryActionButton) {
+			primaryActionButton.hidden = Boolean(post && !canEdit);
+			primaryActionButton.textContent = post?.status === 'published' ? 'Save edits' : canPublish ? 'Publish' : 'Submit for review';
+			updateBlogPrimaryActionState();
 		}
-		if (blogPublishButton) blogPublishButton.hidden = !post || !canPublish;
 		if (blogRequestChangesButton) blogRequestChangesButton.hidden = !post || !canPublish || post.status !== 'pending_review';
 		const canDelete = Boolean(post && (
 			post.author_id === currentMember?.id
@@ -2309,26 +2946,34 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			|| currentMember?.is_admin_staff
 			|| currentMember?.role === 'Developer'
 		));
+		if (blogArchiveButton) blogArchiveButton.hidden = !canDelete || post?.status === 'archived';
 		if (blogDeleteButton) blogDeleteButton.hidden = !canDelete;
 		if (blogReviewActions) blogReviewActions.hidden = !(post && (canPublish || canDelete));
 		setBlogFeedback('');
 		blogEditorDialog?.showModal();
 	};
 
-	const saveBlogPost = async (submit: boolean): Promise<void> => {
+	const saveBlogPost = async (): Promise<void> => {
 		if (!blogEditor || !blogTitle || blogSaving) return;
+		if (blogImageUploading) {
+			setBlogFeedback('Wait for the image upload to finish before publishing or submitting.', true);
+			return;
+		}
 		const title = blogTitle.value.trim();
 		if (!title) {
-			setBlogFeedback('Enter an article title.', true);
+			setBlogFeedback('Enter a blog title.', true);
 			blogTitle.focus();
 			return;
 		}
 		const payload = {
 			title,
-			content_markdown: blogContent?.value || '',
+			content_html: blogArticle.html,
 			excerpt: blogExcerpt?.value.trim() || '',
 			category: blogCategory?.value.trim() || 'Technology',
-			tags: (blogTags?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+			tags: [...blogTagNames],
+			author_names: [...blogAuthorNames],
+			author_photos: Object.fromEntries(Object.entries(blogAuthorPhotos).filter(([name]) => !findOrganizationAuthor(name))),
+			author_profiles: { ...blogAuthorProfiles },
 			cover_image_url: blogCover?.value.trim() || null,
 		};
 		if (payload.tags.length > 12 || payload.tags.some((tag) => tag.length > 30)) {
@@ -2337,7 +2982,8 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			return;
 		}
 		blogSaving = true;
-		setBlogFeedback(submit ? 'Saving and submitting article…' : 'Saving draft…');
+		const canPublish = Boolean(currentMember && (currentMember.role === 'Lead Developer' || currentMember.role === 'Developer' || currentMember.is_admin_staff));
+		setBlogFeedback(activeBlogPost ? 'Updating article…' : canPublish ? 'Publishing article…' : 'Submitting article for review…');
 		const editorButtons = Array.from(blogEditor.querySelectorAll<HTMLButtonElement>('button'));
 		editorButtons.forEach((button) => { button.disabled = true; });
 		try {
@@ -2345,8 +2991,8 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			const response = await fetch(postId ? `/api/member/blog/posts/${postId}` : '/api/member/blog/posts', {
 				method: postId ? 'PUT' : 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
 			});
-			if (!response.ok) throw new Error(await getApiMessage(response, 'Could not save the article.'));
-			const result = await response.json() as { id?: string };
+			if (!response.ok) throw new Error(await getApiMessage(response, 'Could not save the blog.'));
+			const result = await response.json() as { id?: string; status?: BlogPost['status']; message?: string };
 			postId ||= result.id;
 			blogEditorDirty = false;
 			if (!activeBlogPost && postId) {
@@ -2354,6 +3000,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 					id: postId,
 					author_id: currentMember?.id || '',
 					author_name: currentMember?.name || '',
+					author_names: [...blogAuthorNames],
+					author_photos: { ...blogAuthorPhotos },
+					author_profiles: { ...blogAuthorProfiles },
 					title,
 					slug: '',
 					excerpt: payload.excerpt,
@@ -2361,22 +3010,24 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 					category: payload.category,
 					tags: payload.tags,
 					cover_image_url: payload.cover_image_url,
-					status: 'draft',
-					published_at: null,
+					status: result.status || (canPublish ? 'published' : 'pending_review'),
+					published_at: canPublish ? new Date().toISOString() : null,
 					created_at: new Date().toISOString(),
 					updated_at: new Date().toISOString(),
 				};
 			}
-			if (submit && postId) {
-				const submitResponse = await fetch(`/api/member/blog/posts/${postId}/submit`, { method: 'POST', credentials: 'same-origin' });
-				if (!submitResponse.ok) {
-					const message = await getApiMessage(submitResponse, 'Could not submit the article.');
-					setBlogFeedback(`Draft saved, but it could not be submitted: ${message}`, true);
+			if (activeBlogPost && postId) {
+				const action = canPublish ? 'publish' : 'submit';
+				const actionResponse = await fetch(`/api/member/blog/posts/${postId}/${action}`, { method: 'POST', credentials: 'same-origin' });
+				if (!actionResponse.ok) {
+					const message = await getApiMessage(actionResponse, canPublish ? 'Could not publish the article.' : 'Could not submit the article.');
+					setBlogFeedback(`Article changes were saved, but the workflow action failed: ${message}`, true);
 					return;
 				}
 			}
 			blogEditorDirty = false;
-			setBlogFeedback(submit ? 'Article submitted for review.' : 'Article saved.');
+			const successMessage = canPublish ? 'Article published.' : 'Article submitted for review.';
+			setBlogFeedback(result.message || successMessage);
 			blogEditorDialog?.close();
 			try {
 				await loadBlogPosts();
@@ -2388,27 +3039,193 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		} finally {
 			blogSaving = false;
 			editorButtons.forEach((button) => { button.disabled = false; });
+			updateBlogPrimaryActionState();
 		}
 	};
 
 	blogEditor?.addEventListener('submit', (event) => event.preventDefault());
+	blogEditor?.querySelector('[data-blog-author-add]')?.addEventListener('click', () => addBlogAuthor());
+	blogAuthor?.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			addBlogAuthor();
+		}
+	});
+	blogEditor?.querySelector('[data-blog-tag-add]')?.addEventListener('click', addBlogTag);
+	blogTags?.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			addBlogTag();
+		}
+	});
+
+	blogDocxInput?.addEventListener('change', async () => {
+		const file = blogDocxInput.files?.[0];
+		if (!file) return;
+		if (!file.name.toLowerCase().endsWith('.docx')) {
+			setBlogFeedback('Choose a Microsoft Word .docx file.', true);
+			return;
+		}
+		setBlogFeedback('Checking the Word document…');
+		try {
+			const [JSZipModule, mammothModule] = await Promise.all([import('jszip'), import('mammoth')]);
+			const JSZip = JSZipModule.default;
+			const mammoth = mammothModule.default;
+			const arrayBuffer = await file.arrayBuffer();
+			const zip = await JSZip.loadAsync(arrayBuffer);
+			const documentXml = await zip.file('word/document.xml')?.async('text');
+			const stylesXml = await zip.file('word/styles.xml')?.async('text');
+			if (!documentXml) throw new Error('This file does not contain a Word article body.');
+
+			const styles = new Map<string, { name: string; size: number | null }>();
+			if (stylesXml) {
+				for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/gi)) {
+					const styleId = match[1];
+					const body = match[2];
+					const name = body.match(/<w:name\b[^>]*w:val="([^"]+)"/i)?.[1] || styleId;
+					const size = body.match(/<w:rPr>[\s\S]*?<w:sz\b[^>]*w:val="(\d+)"/i)?.[1];
+					styles.set(styleId.toLowerCase(), { name, size: size ? Number(size) / 2 : null });
+				}
+			}
+			const issues: string[] = [];
+			const paragraphs = documentXml.match(/<w:p\b[\s\S]*?<\/w:p>/gi) || [];
+			paragraphs.forEach((paragraph, index) => {
+				const styleId = paragraph.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/i)?.[1]?.toLowerCase() || 'normal';
+				const style = styles.get(styleId);
+				const styleName = (style?.name || styleId).toLowerCase();
+				let label = 'Body';
+				let expected = 11;
+				if (styleName.includes('title')) {
+					issues.push(`Paragraph ${index + 1}: remove the Word title and enter it in the Blog title field.`);
+					return;
+				}
+				if (styleName.includes('heading 1') || styleName.includes('heading1') || styleName === 'heading1') {
+					label = 'Heading 1'; expected = 20;
+				} else if (styleName.includes('heading 2') || styleName.includes('heading2')) {
+					label = 'Heading 2'; expected = 16;
+				} else if (styleName.includes('heading 3') || styleName.includes('heading3')) {
+					label = 'Heading 3'; expected = 14;
+				} else if (styleName.includes('quote')) {
+					label = 'Quote'; expected = 11;
+				} else if (styleName.includes('code')) {
+					label = 'Code'; expected = 10;
+				}
+				const sizes = Array.from(paragraph.matchAll(/<w:rPr>[\s\S]*?<w:sz\b[^>]*w:val="(\d+)"[\s\S]*?<\/w:rPr>/gi), (match) => Number(match[1]) / 2);
+				const paragraphSizes = style?.size ? [style.size, ...sizes] : sizes;
+				for (const size of paragraphSizes) {
+					if (size !== expected) issues.push(`Paragraph ${index + 1}: ${label} is ${size} pt; expected ${expected} pt.`);
+				}
+			});
+			const formattingNote = issues.length ? ` Formatting notes: ${issues.slice(0, 6).join(' ')}` : '';
+			const result = await mammoth.convertToHtml(
+				{ arrayBuffer },
+				{
+					transformDocument: applyDirectFontParagraphStyles,
+					ignoreEmptyParagraphs: false,
+					styleMap: [
+						"p[style-name='Heading 1'] => h2.blog-heading-1:fresh",
+						"p[style-name='Heading 2'] => h3.blog-heading-2:fresh",
+						"p[style-name='Heading 3'] => h4.blog-heading-3:fresh",
+						"p[style-name='Quote'] => blockquote:fresh",
+						"p[style-name='Intense Quote'] => blockquote:fresh",
+						"p[style-name='Code'] => pre:fresh",
+					],
+					convertImage: mammoth.images.imgElement(async (image) => {
+						const base64 = await image.read('base64');
+						const src = await uploadBlogDocumentImage(base64, image.contentType);
+						return { src };
+					}),
+				},
+			);
+			if (!result.value.trim()) throw new Error('The Word document contains no article content.');
+			if (blogContent) blogContent.innerHTML = result.value;
+			markBlogEditorDirty();
+			const message = `Word article imported. The document styling has been applied in the website format.${formattingNote}`;
+			setBlogFeedback(message);
+			blogDocxInput.value = '';
+		} catch (error) {
+			const message = error instanceof Error ? error.message : 'Could not read this Word document.';
+			setBlogFeedback(`Import failed. ${message}`, true);
+			blogDocxInput.value = '';
+		}
+	});
+
 	blogEditor?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((field) => {
 		field.addEventListener('input', () => {
-			blogEditorDirty = true;
+			markBlogEditorDirty();
 			if (field === blogExcerpt && blogExcerptCount) blogExcerptCount.textContent = String(blogExcerpt.value.length);
 		});
 	});
 	blogEditorDialog?.addEventListener('cancel', (event) => {
-		if (blogSaving || (blogEditorDirty && !window.confirm('Discard your unsaved article changes?'))) event.preventDefault();
+		if (blogSaving || blogImageUploading) {
+			event.preventDefault();
+			return;
+		}
+		if (blogEditorDirty) {
+			event.preventDefault();
+			void confirmWithModal('Discard unsaved changes?', 'Your blog edits will be lost.', 'Discard changes', {
+				context: 'Unsaved changes', icon: 'fa-rotate-left', tone: 'warning', action: 'warning',
+			}).then((confirmed) => {
+				if (confirmed) {
+					blogEditorDirty = false;
+					blogEditorDialog?.close();
+				}
+			});
+		}
 	});
 	if (newBlogButton) {
 		newBlogButton.addEventListener('click', () => openBlogEditor());
 	}
 	blogEditor?.querySelector('[data-blog-close]')?.addEventListener('click', () => {
-		if (!blogEditorDirty || window.confirm('Discard your unsaved article changes?')) blogEditorDialog?.close();
+		if (blogSaving || blogImageUploading) return;
+		void (async () => {
+			if (blogEditorDirty && !await confirmWithModal('Discard unsaved changes?', 'Your blog edits will be lost.', 'Discard changes', {
+				context: 'Unsaved changes', icon: 'fa-rotate-left', tone: 'warning', action: 'warning',
+			})) return;
+			blogEditorDirty = false;
+			blogEditorDialog?.close();
+		})();
 	});
-	blogEditor?.querySelector('[data-blog-save]')?.addEventListener('click', () => void saveBlogPost(false));
-	blogEditor?.querySelector('[data-blog-submit]')?.addEventListener('click', () => void saveBlogPost(true));
+	blogCoverUpload?.addEventListener('change', async () => {
+		const file = blogCoverUpload.files?.[0];
+		if (!file) return;
+		if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+			setBlogFeedback('Choose a PNG, JPEG, WebP, or GIF image smaller than 5 MiB.', true);
+			blogCoverUpload.value = '';
+			return;
+		}
+		blogImageUploading = true;
+		blogCoverUpload.disabled = true;
+		setBlogFeedback('Uploading cover image…');
+		try {
+			const src = await uploadBlogImage(new Uint8Array(await file.arrayBuffer()), file.type);
+			if (blogCover) blogCover.value = src;
+			markBlogEditorDirty();
+			renderBlogCoverPreview();
+			if (blogCoverRemove) blogCoverRemove.hidden = false;
+			setBlogFeedback('Cover image uploaded.');
+		} catch (error) {
+			setBlogFeedback(error instanceof Error ? error.message : 'Could not upload the cover image.', true);
+		} finally {
+			blogImageUploading = false;
+			blogCoverUpload.value = '';
+			blogCoverUpload.disabled = Boolean(activeBlogPost && (
+				activeBlogPost.author_id !== currentMember?.id
+				&& currentMember?.role !== 'Lead Developer'
+				&& currentMember?.role !== 'Developer'
+				&& !currentMember?.is_admin_staff
+			));
+		}
+	});
+	blogCoverRemove?.addEventListener('click', () => {
+		if (blogCover) blogCover.value = '';
+		if (blogCoverUpload) blogCoverUpload.value = '';
+		markBlogEditorDirty();
+		renderBlogCoverPreview();
+		if (blogCoverRemove) blogCoverRemove.hidden = true;
+		setBlogFeedback('Cover image removed.');
+	});
+	blogEditor?.querySelector('[data-blog-primary-action]')?.addEventListener('click', () => void saveBlogPost());
 	app.querySelectorAll<HTMLButtonElement>('[data-blog-filter]').forEach((button) => button.addEventListener('click', () => {
 		activeBlogFilter = button.dataset.blogFilter || 'all';
 		app.querySelectorAll<HTMLButtonElement>('[data-blog-filter]').forEach((candidate) => {
@@ -2427,38 +3244,29 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (!(event.target instanceof Element)) return;
 		const item = event.target.closest<HTMLButtonElement>('.workspace-overview-attention-item');
 		if (!item) return;
+		event.preventDefault();
+		event.stopPropagation();
 		const post = workspaceBlogPosts.find((candidate) => candidate.id === item.dataset.workspaceAttentionPost);
 		if (post) {
+			navigateWithinWorkspace(new URL('/workspace/blog', window.location.origin));
 			openBlogEditor(post);
 			return;
 		}
 		const route = item.dataset.workspaceAttentionRoute;
-		if (route) navigateWithinWorkspace(new URL(route, window.location.origin));
+		if (!route) return;
+		const destination = new URL(route, window.location.origin);
+		closeMobileWorkspaceNavigation();
+		window.history.pushState(null, '', `${destination.pathname}${destination.search}${destination.hash}`);
+		showSection(sectionForWorkspacePath(destination.pathname.replace(/\/+$/, '') || '/workspace'));
+		void refreshActiveWorkspaceSection();
 	});
-	blogEditor?.querySelectorAll<HTMLButtonElement>('[data-blog-format]').forEach((button) => button.addEventListener('click', () => {
-		if (!blogContent) return;
-		const format = button.dataset.blogFormat;
-		const start = blogContent.selectionStart;
-		const end = blogContent.selectionEnd;
-		const selected = blogContent.value.slice(start, end);
-		const prefixes: Record<string, string> = { bold: '**', italic: '_', heading: '# ', blockquote: '> ', ul: '- ', code: '`' };
-		const prefix = prefixes[format || ''] || '';
-		const inlineFormat = format === 'bold' || format === 'italic' || format === 'code';
-		const formatted = inlineFormat
-			? `${prefix}${selected || 'text'}${prefix}`
-			: selected
-				? selected.split('\n').map((line) => `${prefix}${line}`).join('\n')
-				: prefix;
-		blogContent.setRangeText(formatted, start, end, 'end');
-		blogEditorDirty = true;
-		blogContent.focus();
-	}));
+
 	const runBlogAction = async (path: string, method: 'POST' | 'DELETE', successMessage: string, fallbackMessage: string): Promise<void> => {
 		if (!activeBlogPost || blogSaving) return;
 		blogSaving = true;
 		const editorButtons = Array.from(blogEditor?.querySelectorAll<HTMLButtonElement>('button') || []);
 		editorButtons.forEach((button) => { button.disabled = true; });
-		setBlogFeedback('Updating article…');
+		setBlogFeedback('Updating blog…');
 		try {
 			const response = await fetch(path, { method, credentials: 'same-origin' });
 			if (!response.ok) throw new Error(await getApiMessage(response, fallbackMessage));
@@ -2468,7 +3276,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			try {
 				await loadBlogPosts();
 			} catch (error) {
-				setBlogFeedback(error instanceof Error ? `${successMessage} The article list could not refresh: ${error.message}` : `${successMessage} The article list could not refresh.`, true);
+				setBlogFeedback(error instanceof Error ? `${successMessage} The blog list could not refresh: ${error.message}` : `${successMessage} The blog list could not refresh.`, true);
 			}
 		} catch (error) {
 			setBlogFeedback(error instanceof Error ? error.message : fallbackMessage, true);
@@ -2477,15 +3285,21 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			editorButtons.forEach((button) => { button.disabled = false; });
 		}
 	};
-	blogPublishButton?.addEventListener('click', () => {
-		if (activeBlogPost) void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}/publish`, 'POST', 'Article published.', 'Could not publish the article.');
-	});
 	blogRequestChangesButton?.addEventListener('click', () => {
 		if (activeBlogPost) void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}/request_changes`, 'POST', 'Changes requested.', 'Could not request changes.');
 	});
-	blogDeleteButton?.addEventListener('click', () => {
-		if (activeBlogPost && window.confirm('Delete this article? This cannot be undone.')) {
-			void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}`, 'DELETE', 'Article deleted.', 'Could not delete the article.');
+	blogArchiveButton?.addEventListener('click', async () => {
+		if (activeBlogPost && await confirmWithModal('Archive this blog?', 'It will no longer appear in the public blog.', 'Archive blog', {
+			context: 'Blog archive', icon: 'fa-box-archive', tone: 'warning', action: 'warning',
+		})) {
+			void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}/archive`, 'POST', 'Blog archived.', 'Could not archive the blog.');
+		}
+	});
+	blogDeleteButton?.addEventListener('click', async () => {
+		if (activeBlogPost && await confirmWithModal('Delete this blog?', 'This cannot be undone.', 'Delete blog', {
+			context: 'Blog deletion', icon: 'fa-triangle-exclamation', tone: 'danger', action: 'danger',
+		})) {
+			void runBlogAction(`/api/member/blog/posts/${activeBlogPost.id}`, 'DELETE', 'Blog deleted.', 'Could not delete the blog.');
 		}
 	});
 
@@ -2504,11 +3318,11 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 		if (path === '/workspace/blog') {
 			tasks.push(loadBlogPosts().catch((error: unknown) => {
-				setStatus(blogStatus, error instanceof Error ? error.message : 'Could not refresh articles.', true);
+				setStatus(blogStatus, error instanceof Error ? error.message : 'Could not refresh blogs.', true);
 			}));
 		} else if (path === '/workspace') {
 			tasks.push(loadOverviewAttention().catch((error: unknown) => {
-				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check article actions.', true);
+				showWorkspaceAttentionMessage(error instanceof Error ? error.message : 'Could not check blog actions.', true);
 			}));
 		}
 		if (path === '/workspace/management') {
@@ -2568,7 +3382,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			return;
 		}
 		if (overviewEmail) {
-			const url = new URL('/workspace/inbox?type=email', window.location.origin);
+			const url = new URL('/workspace/inbox', window.location.origin);
+			url.searchParams.set('type', 'email');
+			url.searchParams.set('email', overviewEmail.dataset.workspaceOverviewEmail || '');
 			navigateWithinWorkspace(url);
 			return;
 		}

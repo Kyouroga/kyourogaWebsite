@@ -64,6 +64,7 @@ async function responseMessage(response: Response, fallback: string): Promise<st
 
 export interface WorkspaceInboxController {
 	loadSubmissions(preferredIdeaId?: string): Promise<void>;
+	openAnnouncement(announcementId: string): boolean;
 	setCanViewIdeas(canView: boolean): void;
 	getUnreadCounts(): { ideas: number; announcements: number };
 	setAnnouncements(
@@ -95,6 +96,7 @@ export function initializeWorkspaceInbox(
 	if (!submissionList || !conversationPanel) {
 		return {
 			loadSubmissions: async () => undefined,
+			openAnnouncement: () => false,
 			setCanViewIdeas: () => undefined,
 			getUnreadCounts: () => ({ ideas: 0, announcements: 0 }),
 			setAnnouncements: () => undefined,
@@ -345,7 +347,7 @@ export function initializeWorkspaceInbox(
 			if (isIdea) {
 				row.dataset.workspaceOverviewIdea = message.idea.id;
 			} else {
-				row.dataset.workspaceOverviewEmail = 'true';
+				row.dataset.workspaceOverviewEmail = message.announcement.id;
 			}
 			overviewInbox.append(row);
 		}
@@ -412,6 +414,16 @@ export function initializeWorkspaceInbox(
 		renderAnnouncements();
 	};
 
+	const openAnnouncement = (announcementId: string): boolean => {
+		if (!announcements.some((announcement) => announcement.id === announcementId)) return false;
+		setFilter('email');
+		const button = Array.from(submissionList.querySelectorAll<HTMLButtonElement>('.inbox-announcement-item'))
+			.find((candidate) => candidate.dataset.announcementId === announcementId);
+		if (!button) return false;
+		button.click();
+		return true;
+	};
+
 	const showError = (element: HTMLElement | null, message: string): void => {
 		if (element) {
 			element.textContent = message;
@@ -425,13 +437,18 @@ export function initializeWorkspaceInbox(
 			element.removeAttribute('data-error');
 		}
 	};
+	const renderInboxSkeleton = (count = 5): void => {
+		if (!submissionList) return;
+		submissionList.innerHTML = Array.from({ length: count }, () => '<article class="inbox-idea-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article>').join('');
+	};
 
 	// Loading a conversation also marks an unread idea as read after the message itself is received.
 	const loadConversation = async (ideaId: string, markAsRead = false): Promise<void> => {
 		selectedIdeaId = ideaId;
+		if (conversationPanel) conversationPanel.innerHTML = '<div class="app-skeleton-conversation" aria-hidden="true"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--body-short"></span></div>';
 		selectedInboxType = 'idea';
 		if (inboxStatus) {
-			setStatus(inboxStatus, 'Loading submission…');
+			setStatus(inboxStatus, '');
 		}
 		try {
 			const response = await fetch(`/api/member/ideas/${encodeURIComponent(ideaId)}`, {
@@ -630,7 +647,8 @@ export function initializeWorkspaceInbox(
 			return;
 		}
 		if (!hasLoadedSubmissions) {
-			setStatus(inboxStatus, 'Loading submissions…');
+			setStatus(inboxStatus, '');
+			renderInboxSkeleton(5);
 		}
 		try {
 			const response = await fetch('/api/member/ideas', {
@@ -717,6 +735,7 @@ export function initializeWorkspaceInbox(
 
 	return {
 		loadSubmissions,
+		openAnnouncement,
 		setCanViewIdeas,
 		getUnreadCounts: () => ({
 			ideas: canViewIdeas ? submissions.filter((idea) => !idea.is_read).length : 0,

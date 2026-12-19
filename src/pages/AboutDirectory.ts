@@ -103,6 +103,7 @@ function renderMember(member: PublicMember): HTMLElement {
 		image.src = member.avatar_url;
 		image.alt = '';
 		image.loading = 'lazy';
+		image.decoding = 'async';
 		image.setAttribute('aria-hidden', 'true');
 		image.addEventListener('error', () => image.remove());
 		avatar.append(image);
@@ -148,6 +149,14 @@ export async function initializeAboutDirectory(app: HTMLDivElement): Promise<voi
 	if (!status || !grid) {
 		return;
 	}
+	grid.innerHTML = Array.from({ length: 4 }, () => `
+		<div class="about-member-card about-member-card--skeleton" aria-hidden="true">
+			<div class="about-member-card-heading"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton-line app-skeleton-line--short"></span></span></div>
+			<span class="app-skeleton-line app-skeleton-line--role"></span>
+			<span class="app-skeleton-line app-skeleton-line--body"></span>
+			<span class="app-skeleton-line app-skeleton-line--body-short"></span>
+			<span class="app-skeleton-actions"></span>
+		</div>`).join('');
 	try {
 		const response = await fetch('/api/about/members', { cache: 'no-store' });
 		if (!response.ok) {
@@ -173,7 +182,7 @@ export async function initializeAboutDirectory(app: HTMLDivElement): Promise<voi
 		window.addEventListener('resize', () => {
 			window.cancelAnimationFrame(bioResizeFrame);
 			bioResizeFrame = window.requestAnimationFrame(syncBioHeights);
-		});
+		}, { passive: true });
 		requestAnimationFrame(() => {
 			syncBioHeights();
 			for (const note of grid.querySelectorAll<HTMLElement>('.about-member-note')) {

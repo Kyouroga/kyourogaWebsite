@@ -45,8 +45,13 @@ export class AboutPage extends BasePage {
 						<div class="about-section-heading about-members-heading">
 							<div><h2 id="about-members-title">Meet the Kyouroga team.</h2><p>A community of people sharing their skills, ideas, and time to help Kyouroga grow.</p></div>
 						</div>
-						<p class="about-members-status" data-about-members-status role="status" aria-live="polite">Loading member profiles…</p>
-						<div class="about-member-grid" data-about-member-grid aria-live="polite"></div>
+						<p class="about-members-status" data-about-members-status role="status" aria-live="polite" hidden>Loading member profiles…</p>
+						<div class="about-member-grid" data-about-member-grid aria-live="polite">
+							<div class="about-member-card about-member-card--skeleton" aria-hidden="true"><div class="about-member-card-heading"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton-line app-skeleton-line--short"></span></span></div><span class="app-skeleton-line app-skeleton-line--role"></span><span class="app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton-line app-skeleton-line--body-short"></span><span class="app-skeleton-actions"></span></div>
+							<div class="about-member-card about-member-card--skeleton" aria-hidden="true"><div class="about-member-card-heading"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton-line app-skeleton-line--short"></span></span></div><span class="app-skeleton-line app-skeleton-line--role"></span><span class="app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton-line app-skeleton-line--body-short"></span><span class="app-skeleton-actions"></span></div>
+							<div class="about-member-card about-member-card--skeleton" aria-hidden="true"><div class="about-member-card-heading"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton-line app-skeleton-line--short"></span></span></div><span class="app-skeleton-line app-skeleton-line--role"></span><span class="app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton-line app-skeleton-line--body-short"></span><span class="app-skeleton-actions"></span></div>
+							<div class="about-member-card about-member-card--skeleton" aria-hidden="true"><div class="about-member-card-heading"><span class="app-skeleton app-skeleton-avatar"></span><span class="app-skeleton-copy"><span class="app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton-line app-skeleton-line--short"></span></span></div><span class="app-skeleton-line app-skeleton-line--role"></span><span class="app-skeleton-line app-skeleton-line--body"></span><span class="app-skeleton-line app-skeleton-line--body-short"></span><span class="app-skeleton-actions"></span></div>
+						</div>
 					</div>
 				</section>
 			</div>

@@ -15,10 +15,6 @@ export class ProjectsPage extends BasePage {
               <span class="projects-directory-label"><i class="fa-solid fa-star" aria-hidden="true"></i><span>Featured Projects</span></span>
               <span class="projects-directory-description">Selected work and community builds</span>
             </a>
-            <a class="projects-directory-link" href="/projects/#experiments">
-              <span class="projects-directory-label"><i class="fa-solid fa-flask" aria-hidden="true"></i><span>Experiments</span></span>
-              <span class="projects-directory-description">Ideas in progress and technical explorations</span>
-            </a>
             <a class="projects-directory-link" href="/projects/open-source">
               <span class="projects-directory-label"><i class="fa-solid fa-code" aria-hidden="true"></i><span>Open Source</span></span>
               <span class="projects-directory-description">Tools made openly for the community</span>

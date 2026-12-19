@@ -20,5 +20,10 @@
     "vite": "^7.0.0",
     "vitest": "latest",
     "wrangler": "^4.158.0"
+  },
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1"
   }
 }

@@ -11,12 +11,10 @@ import { OrganizationWorkspacePage } from './pages/OrganizationWorkspacePage';
 import { initializeOrganizationWorkspace } from './pages/OrganizationWorkspace';
 import { OpenSourcePage } from './pages/projects/OpenSourcePage';
 import { ProjectsPage } from './pages/projects/ProjectsPage';
+import { ResourcesPage } from './pages/ResourcesPage';
 import { SimpleKissPage } from './pages/projects/opensource/SimpleKissPage';
 
-void Promise.all([
-	document.fonts.load('900 1em "Font Awesome 6 Free"'),
-	document.fonts.load('400 1em "Font Awesome 6 Free"'),
-]).catch((error: unknown) => {
+void document.fonts.ready.catch((error: unknown) => {
 	console.error('Could not preload navigation icon fonts.', error);
 });
 
@@ -38,8 +36,9 @@ if (app) {
 	const isOpenSourcePage = currentPath === '/projects/open-source';
 	const isSimpleKissPage = currentPath === '/projects/open-source/simplekiss';
 	const isResourcesPage = currentPath === '/resource';
-	const isBlogPage = currentPath === '/blog';
+	const isBlogPage = currentPath === '/blog' || /^\/blog\/[a-z0-9-]+$/i.test(currentPath) || /^\/blog\/author\/[^/]+$/i.test(currentPath) || /^\/blog\/tag\/[^/]+$/i.test(currentPath);
 	const projectsPage = new ProjectsPage();
+	const resourcesPage = new ResourcesPage();
 	const ideasPage = new IdeasPage();
 	const aboutPage = new AboutPage();
 	const organizationWorkspacePage = new OrganizationWorkspacePage();
@@ -74,7 +73,7 @@ if (app) {
 			return blogPage.render();
 		}
 		if (isResourcesPage) {
-			return '<div class="page-shell"><div class="page-intro"><p class="eyebrow">Resources</p><h1 class="page-title">Resources</h1></div></div>';
+			return resourcesPage.render();
 		}
 		return `
 			<section class="hero" id="about">
@@ -193,21 +192,19 @@ if (app) {
 								<a href="/projects/open-source"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-code-branch"></i></span><span class="nav-menu-copy"><strong>Open source</strong><small>Tools made for the community</small></span></a>
 							</div>
 							<div class="nav-menu-column">
-								<a href="/projects/"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-flask"></i></span><span class="nav-menu-copy"><strong>Experiments</strong><small>Ideas in progress</small></span></a>
 								<a href="/projects/ideas"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-regular fa-lightbulb"></i></span><span class="nav-menu-copy"><strong>Ideas</strong><small>Have an idea? Let us know.</small></span></a>
 							</div>
 						</div>
 					</div>
 				</div>
 
-				<!-- Resources navigation, including click and hover, is temporarily disabled until those pages are ready. -->
 				<div class="nav-menu" data-nav="resources">
-					<button type="button" class="nav-menu-trigger" data-route="/resource/" aria-expanded="false" disabled>Resources <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
-					<div class="nav-menu-panel">
+					<a href="/resource" class="nav-menu-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="resources-menu-panel">Resources <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></a>
+					<div class="nav-menu-panel" id="resources-menu-panel">
 						<div class="nav-menu-panel-inner">
 							<div class="nav-menu-column">
 								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-regular fa-file-lines"></i></span><span class="nav-menu-copy"><strong>Documentation</strong><small>Learn how everything works</small></span></a>
-								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-book-open"></i></span><span class="nav-menu-copy"><strong>Guides</strong><small>Practical notes for developers</small></span></a>
+								<a href="/blog"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-regular fa-newspaper"></i></span><span class="nav-menu-copy"><strong>Blog</strong><small>News and stories from Kyouroga</small></span></a>
 							</div>
 							<div class="nav-menu-column">
 								<a href="/resource/" data-disabled-nav aria-disabled="true"><span class="nav-menu-icon" aria-hidden="true"><i class="fa-solid fa-users"></i></span><span class="nav-menu-copy"><strong>Community</strong><small>Meet and collaborate with others</small></span></a>
@@ -226,21 +223,20 @@ if (app) {
 			<div class="mobile-nav-panels">
 				<div class="mobile-nav-links mobile-nav-panel mobile-nav-main-panel">
 					<button class="mobile-nav-link" type="button" data-mobile-panel="projects">Projects <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
-					<button class="mobile-nav-link" type="button" data-mobile-panel="resources" disabled>Resources <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+					<button class="mobile-nav-link" type="button" data-mobile-panel="resources">Resources <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
 				</div>
 				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="projects" aria-hidden="true" inert>
 					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/projects/">View all projects <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
 					<p class="mobile-nav-section-title">Projects</p>
 					<a class="mobile-nav-link" href="/projects/featured">Featured projects <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/projects/open-source">Open source <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
-					<a class="mobile-nav-link" href="/projects/#experiments">Experiments <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/projects/ideas" style="border-bottom: none;">Ideas <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 				</div>
 				<div class="mobile-nav-links mobile-nav-panel" data-mobile-panel-view="resources" aria-hidden="true" inert>
-					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/resource/" data-disabled-nav aria-disabled="true">View all resources <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
+					<div class="mobile-nav-subheader"><button class="mobile-nav-back" type="button" aria-label="Back to mobile navigation"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Back</button><a href="/resource">View all resources <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>
 					<p class="mobile-nav-section-title">Resources</p>
+					<a class="mobile-nav-link" href="/blog">Blog <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/resource/#documentation" data-disabled-nav aria-disabled="true">Documentation <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
-					<a class="mobile-nav-link" href="/resource/#guides" data-disabled-nav aria-disabled="true">Guides <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/resource/#community" data-disabled-nav aria-disabled="true">Community <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 					<a class="mobile-nav-link" href="/resource/#updates" data-disabled-nav aria-disabled="true" style="border-bottom: none;">Updates <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
 				</div>
@@ -608,7 +604,15 @@ if (app) {
 	};
 
 	selectPrinciple(initialPrinciple, true);
-	startPrincipleCycle();
+	if (document.visibilityState === 'visible') startPrincipleCycle();
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible') {
+			startPrincipleCycle();
+		} else if (principleInterval !== undefined) {
+			window.clearInterval(principleInterval);
+			principleInterval = undefined;
+		}
+	});
 
 	principleButtons.forEach((button) => {
 		button.addEventListener('click', () => {
@@ -660,10 +664,24 @@ if (app) {
 		document.cookie = `${cookieConsentName}=${encodeURIComponent(JSON.stringify(consent))}; Max-Age=31536000; Path=/; SameSite=Lax`;
 	};
 
-	const savedCookieConsent = readCookieConsent();
+	const readCurrentCookieChoices = () => {
+		const consent = cookieToggles.reduce<Record<string, boolean>>((choices, toggle) => {
+			const category = toggle.getAttribute('aria-label')?.replace(/^Toggle\s+|\s+cookies$/gi, '').toLowerCase();
+			if (category) choices[category] = toggle.classList.contains('is-on');
+			return choices;
+		}, {});
+		return consent;
+	};
+
+	const defaultCookieConsent = readCurrentCookieChoices();
+	const applyCookieConsent = (consent: Record<string, boolean>) => {
+		cookieToggles.forEach((toggle) => {
+			const category = toggle.getAttribute('aria-label')?.replace(/^Toggle\s+|\s+cookies$/gi, '').toLowerCase();
+			if (category) setCookieToggleState(toggle, consent[category] ?? defaultCookieConsent[category] ?? false);
+		});
+	};
+	applyCookieConsent(readCookieConsent());
 	cookieToggles.forEach((toggle) => {
-		const category = toggle.getAttribute('aria-label')?.replace(/^Toggle\s+|\s+cookies$/gi, '').toLowerCase();
-		if (category && category in savedCookieConsent) setCookieToggleState(toggle, savedCookieConsent[category]);
 		toggle.addEventListener('click', () => setCookieToggleState(toggle, !toggle.classList.contains('is-on')));
 	});
 
@@ -697,12 +715,7 @@ if (app) {
 	});
 
 	saveCookieChoicesButton?.addEventListener('click', () => {
-		const consent = cookieToggles.reduce<Record<string, boolean>>((choices, toggle) => {
-			const category = toggle.getAttribute('aria-label')?.replace(/^Toggle\s+|\s+cookies$/gi, '').toLowerCase();
-			if (category) choices[category] = toggle.classList.contains('is-on');
-			return choices;
-		}, {});
-		saveCookieConsent(consent);
+		saveCookieConsent(readCurrentCookieChoices());
 		setPrivacyChoicesModalState(false);
 	});
 
@@ -783,6 +796,7 @@ if (app) {
 	preferenceBackdrop?.addEventListener('click', () => setPreferenceModalState(false));
 
 	const setPrivacyChoicesModalState = (isOpen: boolean) => {
+		if (!isOpen) applyCookieConsent(readCookieConsent());
 		if (privacyChoicesModal) setPageScrollLock('privacy-choices-modal', isOpen);
 		privacyChoicesModal?.classList.toggle('is-open', isOpen);
 		privacyChoicesBackdrop?.classList.toggle('is-visible', isOpen);
@@ -811,16 +825,10 @@ if (app) {
 		app.querySelectorAll<HTMLElement>('.nav-menu').forEach((menu) => {
 			menu.classList.remove('is-open');
 			menu.classList.remove('is-hovered');
-			const trigger = menu.querySelector<HTMLButtonElement>('.nav-menu-trigger');
+			const trigger = menu.querySelector<HTMLElement>('.nav-menu-trigger');
 			if (trigger) trigger.setAttribute('aria-expanded', 'false');
 		});
 	};
-
-	app.querySelectorAll<HTMLButtonElement>('.nav-menu[data-nav="resources"] .nav-menu-trigger').forEach((trigger) => {
-		trigger.addEventListener('click', (event) => {
-			event.preventDefault();
-		});
-	});
 
 	app.querySelectorAll<HTMLAnchorElement>('.nav-menu-panel a').forEach((link) => {
 		link.addEventListener('click', () => {
@@ -847,18 +855,24 @@ if (app) {
 	const clearProjectHover = () => {
 		app.querySelectorAll('.nav-menu').forEach((menu) => {
 			menu.classList.remove('is-hovered');
-			const trigger = menu.querySelector<HTMLButtonElement>('.nav-menu-trigger');
+			const trigger = menu.querySelector<HTMLElement>('.nav-menu-trigger');
 			if (trigger && !menu.classList.contains('is-open')) trigger.setAttribute('aria-expanded', 'false');
 		});
 	};
-	const activateProjectHover = (menu: HTMLElement) => {
+	const activateNavMenuHover = (menu: HTMLElement) => {
 		cancelHoverClose();
 		app.querySelectorAll('.nav-menu').forEach((otherMenu) => {
-			if (otherMenu !== menu) otherMenu.classList.remove('is-hovered');
+			if (otherMenu !== menu) {
+				otherMenu.classList.remove('is-hovered');
+				const trigger = otherMenu.querySelector<HTMLElement>('.nav-menu-trigger');
+				if (trigger && !otherMenu.classList.contains('is-open')) {
+					trigger.setAttribute('aria-expanded', 'false');
+				}
+			}
 		});
 		menu.classList.remove('is-dismissed');
 		menu.classList.add('is-hovered');
-		const trigger = menu.querySelector<HTMLButtonElement>('.nav-menu-trigger');
+		const trigger = menu.querySelector<HTMLElement>('.nav-menu-trigger');
 		if (trigger) trigger.setAttribute('aria-expanded', 'true');
 	};
 
@@ -867,8 +881,8 @@ if (app) {
 			const target = event.target as Element | null;
 			const hoveredMenu = target?.closest('.nav-menu') as HTMLElement | null;
 			if (!hoveredMenu) return;
-			if (hoveredMenu.dataset.nav === 'projects') {
-				activateProjectHover(hoveredMenu);
+			if (hoveredMenu.dataset.nav === 'projects' || hoveredMenu.dataset.nav === 'resources') {
+				activateNavMenuHover(hoveredMenu);
 				return;
 			}
 			clearProjectHover();

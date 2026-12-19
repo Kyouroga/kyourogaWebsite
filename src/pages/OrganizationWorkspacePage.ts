@@ -83,12 +83,12 @@ export class OrganizationWorkspacePage extends BasePage {
 							<div class="workspace-overview-layout">
 								<section class="workspace-overview-inbox" aria-labelledby="workspace-overview-inbox-title">
 									<div class="workspace-overview-panel-heading"><div><p class="member-workspace-eyebrow">Your latest mail</p><h2 id="workspace-overview-inbox-title">Recent mail</h2></div><a class="workspace-text-action" href="/workspace/inbox">Open inbox <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
-									<div class="workspace-overview-inbox-list" data-workspace-overview-inbox><p class="workspace-inbox-empty">Your latest mail will appear here.</p></div>
+									<div class="workspace-overview-inbox-list" data-workspace-overview-inbox><div class="workspace-skeleton-row" aria-hidden="true"><span class="workspace-skeleton-avatar"></span><span class="workspace-skeleton-copy"><span class="workspace-skeleton-line workspace-skeleton-line--title"></span><span class="workspace-skeleton-line workspace-skeleton-line--short"></span></span></div></div>
 								</section>
 								<aside class="workspace-overview-side">
 									<section class="workspace-overview-attention" aria-labelledby="workspace-overview-attention-title">
 										<div class="workspace-overview-attention-heading"><div><p class="member-workspace-eyebrow">Workspace</p><h2 id="workspace-overview-attention-title">Needs attention</h2></div></div>
-										<div class="workspace-overview-attention-list" data-workspace-attention aria-labelledby="workspace-overview-attention-title"><p class="workspace-overview-attention-empty">Checking for tasks…</p></div>
+										<div class="workspace-overview-attention-list" data-workspace-attention aria-labelledby="workspace-overview-attention-title"><div class="workspace-skeleton-row" aria-hidden="true"><span class="workspace-skeleton-copy"><span class="workspace-skeleton-line workspace-skeleton-line--title"></span><span class="workspace-skeleton-line workspace-skeleton-line--short"></span></span></div></div>
 									</section>
 									<section class="workspace-overview-side-panel"><span class="workspace-overview-privacy-icon"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span><div><h2>Your inbox is private</h2><p>Only invited organization members can read and reply to ideas.</p></div></section>
 								</aside>
@@ -180,9 +180,9 @@ export class OrganizationWorkspacePage extends BasePage {
 									<section class="workspace-settings-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-id-card" aria-hidden="true"></i></span><div><h3>Account information</h3><p>Details associated with your organization member account.</p></div></div>
 										<dl class="workspace-account-details">
-											<div><dt>Name</dt><dd data-settings-account-name>Loading account…</dd></div>
-											<div><dt>Email</dt><dd data-settings-account-email>Loading account…</dd></div>
-											<div><dt>Role</dt><dd data-settings-account-role>Loading account…</dd></div>
+											<div><dt>Name</dt><dd data-settings-account-name><span class="app-skeleton app-skeleton-line app-skeleton-line--short" aria-hidden="true"></span></dd></div>
+											<div><dt>Email</dt><dd data-settings-account-email><span class="app-skeleton app-skeleton-line app-skeleton-line--title" aria-hidden="true"></span></dd></div>
+											<div><dt>Role</dt><dd data-settings-account-role><span class="app-skeleton app-skeleton-line app-skeleton-line--short" aria-hidden="true"></span></dd></div>
 											<div><dt>Account status</dt><dd data-settings-account-status>Active</dd></div>
 										</dl>
 									</section>
@@ -191,7 +191,7 @@ export class OrganizationWorkspacePage extends BasePage {
 										<p>Admin Staff will review your request. If approved, your account will be deleted after 24 hours. You can cancel the request at any time before then.</p>
 										<p class="member-workspace-status" data-account-deletion-status role="status" aria-live="polite" hidden></p>
 										<div class="workspace-account-deletion-actions">
-											<button class="member-danger-button" type="button" data-request-account-deletion><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Request account deletion</button>
+											<button class="member-danger-button" type="button" data-request-account-deletion><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Request account deletion</button>
 											<button class="member-secondary-button" type="button" data-cancel-account-deletion hidden>Cancel deletion request</button>
 										</div>
 									</section>
@@ -217,7 +217,7 @@ export class OrganizationWorkspacePage extends BasePage {
 								<form class="workspace-password-form workspace-settings-content workspace-settings-security-form" data-password-change-form data-settings-content="password" id="profile-security" hidden>
 									<section class="workspace-security-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-key" aria-hidden="true"></i></span><div><h3>Password</h3><p>Use a unique passphrase with at least 14 characters.</p></div></div>
-										<p class="workspace-security-detail" data-password-changed>Loading password history…</p>
+										<p class="workspace-security-detail" data-password-changed><span class="app-skeleton app-skeleton-line app-skeleton-line--title" aria-hidden="true"></span></p>
 										<div class="ideas-form-field"><label for="current-password">Current password</label><div class="member-password-field"><input id="current-password" name="current_password" type="password" autocomplete="current-password" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show current password" aria-pressed="false">Show</button></div></div>
 										<div class="ideas-form-field"><label for="new-password">New password</label><div class="member-password-field"><input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="14" maxlength="128" aria-describedby="password-strength-note" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show new password" aria-pressed="false">Show</button></div><meter class="workspace-password-strength" data-password-strength min="0" max="4" value="0" aria-label="Password strength"></meter><small id="password-strength-note" data-password-strength-label>Use a long, unique passphrase. Avoid personal details and reused passwords.</small></div>
 										<div class="ideas-form-field"><label for="confirm-password">Confirm new password</label><div class="member-password-field"><input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="14" maxlength="128" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show password confirmation" aria-pressed="false">Show</button></div><small data-password-match-note aria-live="polite"></small></div>
@@ -228,66 +228,92 @@ export class OrganizationWorkspacePage extends BasePage {
 								<section class="workspace-settings-content workspace-settings-security-form" data-settings-content="sessions" id="security-sessions" hidden>
 									<section class="workspace-security-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-laptop" aria-hidden="true"></i></span><div><h3>Active sessions</h3><p>Review browsers signed in to your account and sign out other sessions.</p></div></div>
-										<div class="workspace-security-list" data-active-sessions><p>Loading sessions…</p></div>
+										<div class="workspace-security-list" data-active-sessions><article class="workspace-security-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article></div>
 										<div class="workspace-security-actions"><button class="member-secondary-button" type="button" data-revoke-other-sessions>Sign out other sessions</button><button class="member-secondary-button" type="button" data-revoke-all-sessions>Sign out all sessions</button></div>
 									</section>
 								</section>
 								<section class="workspace-settings-content workspace-settings-security-form" data-settings-content="security-log" id="security-log" hidden>
 									<section class="workspace-security-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-clock" aria-hidden="true"></i></span><div><h3>Security log</h3><p>Successful sign-ins and important account security changes from the last 90 days.</p></div></div>
-										<div class="workspace-security-list" data-security-events><p>Loading activity…</p></div>
+										<div class="workspace-security-list" data-security-events><article class="workspace-security-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article></div>
 									</section>
 								</section>
 							</div>
 						</section>
 
 						<section class="workspace-panel workspace-blog-panel" data-workspace-panel="blog" hidden>
-							<header class="workspace-blog-heading"><div><p class="member-workspace-eyebrow">Publishing workspace</p><h1>Articles</h1><p>Draft, review, and publish organization stories.</p></div><button class="member-primary-button" type="button" data-blog-new><i class="fa-solid fa-plus" aria-hidden="true"></i> Write an article</button></header>
+							<header class="workspace-blog-heading"><div><p class="member-workspace-eyebrow">Publishing workspace</p><h1>Blogs</h1><p>Create, review, and publish organization blogs.</p></div><button class="member-primary-button" type="button" data-blog-new><i class="fa-solid fa-plus" aria-hidden="true"></i> Write a blog</button></header>
 							<p class="workspace-blog-status" data-blog-status role="status" aria-live="polite" hidden></p>
-							<nav class="workspace-blog-filters" aria-label="Filter articles">
-								<button class="is-active" type="button" data-blog-filter="all" aria-pressed="true">All articles</button>
-								<button type="button" data-blog-filter="draft" aria-pressed="false">Drafts</button>
+							<nav class="workspace-blog-filters" aria-label="Filter blogs">
+								<button class="is-active" type="button" data-blog-filter="all" aria-pressed="true">All blogs</button>
 								<button type="button" data-blog-filter="pending_review" aria-pressed="false">In review</button>
 								<button type="button" data-blog-filter="changes_requested" aria-pressed="false">Changes requested</button>
 								<button type="button" data-blog-filter="published" aria-pressed="false">Published</button>
 								<button type="button" data-blog-filter="archived" aria-pressed="false">Archived</button>
 							</nav>
 							<div class="workspace-blog-layout">
-								<div class="workspace-blog-list" data-blog-list aria-live="polite"><p class="workspace-blog-empty">Loading articles…</p></div>
+								<div class="workspace-blog-list" data-blog-list aria-live="polite"><div class="workspace-skeleton-row workspace-skeleton-row--card" aria-hidden="true"><span class="workspace-skeleton-block workspace-skeleton-block--wide"></span><span class="workspace-skeleton-copy"><span class="workspace-skeleton-line workspace-skeleton-line--title"></span><span class="workspace-skeleton-line workspace-skeleton-line--short"></span></span></div></div>
 							</div>
 							<dialog class="workspace-blog-editor-dialog" data-blog-editor-dialog aria-labelledby="blog-editor-title" aria-describedby="blog-editor-description">
 								<form class="workspace-blog-editor" data-blog-editor>
 									<header class="workspace-blog-editor-header">
-										<div class="workspace-blog-editor-title"><p class="member-workspace-eyebrow" data-blog-editor-mode>New article</p><h2 id="blog-editor-title">Create article</h2><p id="blog-editor-description">Write a clear, useful story for the Kyouroga community.</p></div>
-										<div class="workspace-blog-editor-actions"><button class="member-secondary-button" type="button" data-blog-close>Close</button><button class="member-secondary-button" type="button" data-blog-save>Save draft</button><button class="member-primary-button" type="button" data-blog-submit>Submit for review</button></div>
+										<div class="workspace-blog-editor-title"><span class="workspace-blog-editor-icon" aria-hidden="true"><i class="fa-solid fa-pen-to-square"></i></span><h2 id="blog-editor-title">Create a blog</h2><p id="blog-editor-description">Give your blog a title, then write its article content for the Kyouroga community.</p></div>
 									</header>
-									<p class="workspace-blog-editor-status" data-blog-editor-status role="status" aria-live="polite" hidden></p>
 									<div class="workspace-blog-editor-body">
 										<div class="workspace-blog-canvas">
-											<div class="ideas-form-field"><label for="blog-title">Headline</label><input id="blog-title" name="title" maxlength="160" placeholder="Give your article a clear title" required /></div>
-											<div class="workspace-blog-writing-heading"><h3>Article</h3><span>Formatting is applied as you type</span></div>
-											<div class="workspace-blog-toolbar" aria-label="Text formatting">
-												<button type="button" data-blog-format="bold" aria-label="Bold selected text" title="Bold"><strong>B</strong></button>
-												<button type="button" data-blog-format="italic" aria-label="Italicize selected text" title="Italic"><em>I</em></button>
-												<button type="button" data-blog-format="heading" aria-label="Add a heading" title="Heading">H2</button>
-												<button type="button" data-blog-format="blockquote" aria-label="Quote selected line" title="Quote">Quote</button>
-												<button type="button" data-blog-format="ul" aria-label="Add a list item" title="List">List</button>
-												<button type="button" data-blog-format="code" aria-label="Format selected text as code" title="Code">&lt;/&gt;</button>
-											</div>
-											<textarea class="workspace-blog-content" name="content" rows="18" maxlength="60000" aria-label="Article content" placeholder="Start with the idea you want readers to remember…"></textarea>
-											<p class="workspace-blog-writing-hint">Use **bold**, _italic_, # headings, &gt; quotes, - lists, and \`code\` for structure.</p>
+											<div class="ideas-form-field workspace-blog-title-field" data-blog-title-field><label for="blog-title">Blog title</label><input id="blog-title" name="title" maxlength="160" placeholder="Give your blog a clear title" required /></div>
+<div class="workspace-blog-writing-heading">
+										<div><h3>Article content</h3><span>Import the complete article from a formatted Word document (.docx).</span></div>
+										<details class="workspace-blog-format-guide"><summary>Word formatting guide</summary><div>
+											<p>Use Word’s built-in paragraph styles. Keep the blog title in the title field above, not in the document.</p>
+											<dl>
+												<div><dt>Body text</dt><dd>11 pt</dd></div>
+												<div><dt>Heading 1</dt><dd>20 pt</dd></div>
+												<div><dt>Heading 2</dt><dd>16 pt</dd></div>
+												<div><dt>Heading 3</dt><dd>14 pt</dd></div>
+												<div><dt>Quote</dt><dd>11 pt</dd></div>
+												<div><dt>Code</dt><dd>10 pt monospace</dd></div>
+											</dl>
+											<p>Lists, block quotes, and links are supported. Font families are replaced with the website font. The importer reports explicit font sizes that do not match the guide.</p>
+										</div></details>
+									</div>
+									<div class="workspace-blog-article-import" data-blog-article-import></div>
+											<section class="workspace-blog-canvas-excerpt"><h3>Short description</h3><label for="blog-excerpt">Excerpt</label><textarea id="blog-excerpt" name="excerpt" maxlength="300" rows="4" placeholder="Help readers decide what to expect."></textarea><small><span data-blog-excerpt-count>0</span>/300 characters</small></section>
+
 										</div>
 										<aside class="workspace-blog-settings">
-											<section class="workspace-blog-settings-section"><h3>Publishing</h3><p class="workspace-blog-status-badge" data-blog-status-label>Draft</p><label for="blog-author">Author</label><input id="blog-author" name="author_name" data-blog-author readonly /></section>
-											<section class="workspace-blog-settings-section"><h3>Cover image</h3><label for="blog-cover">Image URL</label><input id="blog-cover" name="cover_image_url" type="url" inputmode="url" maxlength="2000" placeholder="https://example.com/image.jpg" /><small>Use a trusted HTTPS image URL.</small></section>
-											<section class="workspace-blog-settings-section"><h3>Classification</h3><label for="blog-category">Category</label><input id="blog-category" name="category" value="Technology" maxlength="50" /><label for="blog-tags">Tags</label><input id="blog-tags" name="tags" maxlength="360" placeholder="open source, software" /><small>Separate up to 12 tags with commas.</small></section>
-											<section class="workspace-blog-settings-section"><h3>Short description</h3><label for="blog-excerpt">Excerpt</label><textarea id="blog-excerpt" name="excerpt" maxlength="300" rows="4" placeholder="Help readers decide what to expect."></textarea><small><span data-blog-excerpt-count>0</span>/300 characters</small></section>
-											<section class="workspace-blog-review-actions" data-blog-review-actions hidden><h3>Review</h3><button class="member-secondary-button" type="button" data-blog-request-changes hidden>Request changes</button><button class="member-primary-button" type="button" data-blog-publish hidden>Publish article</button><button class="member-danger-button" type="button" data-blog-delete hidden>Delete article</button></section>
+											<section class="workspace-blog-settings-section"><h3>Publishing</h3><p class="workspace-blog-status-badge" data-blog-status-label>Not published</p><label for="blog-author">Authors</label><div class="workspace-blog-author-input"><input id="blog-author" name="author_name" data-blog-author autocomplete="off" aria-controls="blog-author-suggestions" aria-autocomplete="list" placeholder="Add an author" /><button type="button" data-blog-author-add aria-label="Add author"><i class="fa-solid fa-plus" aria-hidden="true"></i></button><div class="workspace-blog-author-suggestions" id="blog-author-suggestions" data-blog-author-suggestions role="listbox" aria-label="Existing authors" hidden></div></div><div class="workspace-blog-author-chips" data-blog-author-chips></div>
+<div class="workspace-blog-author-profile" data-blog-author-profile hidden>
+	<div class="workspace-blog-author-profile-heading"><div><strong data-blog-author-profile-name>Author details</strong><span>Used on the public author page</span></div><button type="button" data-blog-author-profile-close aria-label="Close author details"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+	<label for="blog-author-title">Title</label><input id="blog-author-title" data-blog-author-profile-title maxlength="100" placeholder="Writer, Designer, Developer" />
+	<label>Social links</label><div class="workspace-blog-author-profile-links"><input data-blog-author-profile-link="0" maxlength="300" placeholder="Website or social profile" /><input data-blog-author-profile-link="1" maxlength="300" placeholder="Website or social profile" /><input data-blog-author-profile-link="2" maxlength="300" placeholder="Website or social profile" /><input data-blog-author-profile-link="3" maxlength="300" placeholder="Website or social profile" /></div>
+	<button class="member-primary-button" type="button" data-blog-author-profile-save>Save author details</button>
+</div></section>
+											<section class="workspace-blog-settings-section"><h3>Cover image</h3><label for="blog-cover-upload">Upload an image</label><input id="blog-cover" name="cover_image_url" type="hidden" /><input id="blog-cover-upload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" /><small>PNG, JPEG, WebP, or GIF. Maximum 5 MiB.</small><div class="workspace-blog-cover-preview" data-blog-cover-preview hidden><img data-blog-cover-image alt="Blog cover preview" /><button class="workspace-blog-cover-remove" type="button" data-blog-cover-remove>Remove cover image</button></div></section>
+											<section class="workspace-blog-settings-section"><h3>Classification</h3><label for="blog-category">Category</label><input id="blog-category" name="category" value="Technology" maxlength="50" placeholder="Technology, Design, Community…" /><small>Enter any category that fits this story.</small><label for="blog-tags">Tags</label><div class="workspace-blog-tag-input"><input id="blog-tags" name="tags" maxlength="360" placeholder="Type a tag and press Enter" /><button type="button" data-blog-tag-add aria-label="Add tag"><i class="fa-solid fa-plus" aria-hidden="true"></i></button></div><div class="workspace-blog-tag-chips" data-blog-tag-chips></div></section>
+											<section class="workspace-blog-review-actions" data-blog-review-actions hidden><h3>Article actions</h3><button class="member-secondary-button" type="button" data-blog-request-changes hidden><i class="fa-solid fa-comment-dots" aria-hidden="true"></i>Request changes</button><button class="member-secondary-button" type="button" data-blog-archive hidden><i class="fa-solid fa-box-archive" aria-hidden="true"></i>Archive blog</button><button class="member-danger-button" type="button" data-blog-delete hidden><i class="fa-solid fa-trash-can" aria-hidden="true"></i>Delete blog</button></section>
 										</aside>
 									</div>
+										<div class="workspace-blog-editor-actions"><button class="member-secondary-button" type="button" data-blog-close>Close</button><button class="member-primary-button" type="button" data-blog-primary-action>Submit for review</button></div>
 								</form>
 							</dialog>
+							<p class="workspace-blog-editor-status" data-blog-editor-status role="status" aria-live="polite" popover="manual"></p>
 						</section>
+
+						<dialog class="workspace-remove-member-dialog workspace-confirmation-dialog" data-confirmation-dialog aria-labelledby="workspace-confirmation-title" aria-describedby="workspace-confirmation-description">
+							<div class="workspace-remove-member-dialog-content">
+								<div class="workspace-remove-member-dialog-icon" aria-hidden="true"><i data-confirmation-icon class="fa-solid fa-triangle-exclamation"></i></div>
+								<div class="workspace-remove-member-dialog-copy">
+									<p class="member-workspace-eyebrow" data-confirmation-eyebrow></p>
+									<h2 id="workspace-confirmation-title" data-confirmation-title>Confirm this action?</h2>
+									<p id="workspace-confirmation-description" data-confirmation-description></p>
+								</div>
+								<form method="dialog" class="workspace-remove-member-dialog-actions">
+									<button class="member-secondary-button" type="submit" value="cancel" autofocus>Cancel</button>
+									<button class="member-primary-button" type="submit" value="confirm" data-confirmation-confirm>Continue</button>
+								</form>
+							</div>
+						</dialog>
 
 						<dialog class="workspace-remove-member-dialog" data-account-deletion-dialog aria-labelledby="account-deletion-dialog-title" aria-describedby="account-deletion-dialog-description">
 							<div class="workspace-remove-member-dialog-content">
@@ -300,7 +326,7 @@ export class OrganizationWorkspacePage extends BasePage {
 								<p class="member-workspace-status" data-account-deletion-dialog-status role="status" aria-live="polite"></p>
 								<div class="workspace-remove-member-dialog-actions">
 									<button class="member-secondary-button" type="button" data-cancel-account-deletion-dialog>Go back</button>
-									<button class="member-danger-button" type="button" data-confirm-account-deletion><i class="fa-regular fa-trash-can" aria-hidden="true"></i><span>Send request</span></button>
+								<button class="member-danger-button" type="button" data-confirm-account-deletion><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span>Send request</span></button>
 								</div>
 							</div>
 						</dialog>
@@ -356,7 +382,7 @@ export class OrganizationWorkspacePage extends BasePage {
 							</section>
 							<section class="workspace-management-card workspace-deletion-requests" data-deletion-requests-card hidden>
 								<div class="workspace-management-card-heading"><div><p class="member-workspace-eyebrow">Account safety</p><h3>Account deletion requests</h3><p>Review member requests, schedule deletion, or act immediately.</p></div></div>
-								<div class="workspace-deletion-request-list" data-deletion-request-list aria-live="polite"><p>Loading deletion requests…</p></div>
+								<div class="workspace-deletion-request-list" data-deletion-request-list aria-live="polite"><article class="workspace-deletion-request app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-actions"></span></article></div>
 							</section>
 							<dialog class="workspace-add-member-dialog" data-add-member-dialog aria-labelledby="add-member-title" aria-describedby="add-member-description">
 								<div class="workspace-add-member-dialog-content">
@@ -404,7 +430,7 @@ export class OrganizationWorkspacePage extends BasePage {
 									</div>
 									<div class="workspace-remove-member-dialog-actions">
 										<button class="member-secondary-button" type="button" data-cancel-remove-member>Cancel</button>
-										<button class="member-danger-button" type="button" data-confirm-remove-member><i class="fa-regular fa-trash-can" aria-hidden="true"></i><span>Remove member</span></button>
+										<button class="member-danger-button" type="button" data-confirm-remove-member><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span>Remove member</span></button>
 									</div>
 								</div>
 							</dialog>

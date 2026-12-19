@@ -15,6 +15,13 @@
 	--font-size-display: clamp(1.6rem, 2.8vw, 2.2rem);
 	--font-size-decorative: clamp(8rem, 15vw, 13rem);
 	--font-size-lead: clamp(1rem, 1.4vw, 1.35rem);
+	--font-size-page-title: clamp(2.6rem, 7vw, 5.3rem);
+	--font-size-page-title-mobile: clamp(2.35rem, 11vw, 4rem);
+	--font-size-page-lead: clamp(1.05rem, 2vw, 1.3rem);
+	--font-size-feature-heading: clamp(2.35rem, 4.5vw, 3.75rem);
+	--font-size-blog-title: 42px;
+	--font-size-blog-title-mobile: clamp(36px, 8vw, 42px);
+	--font-size-tag-title: 40px;
 	--font-size-enlarged: 110%;
 	--page: #f7f8fa;
 	--surface: #f7f8fa;
@@ -26,6 +33,8 @@
 	--selline: #a5aeba;
 	--accent-strong: #173b68;
 	--accent-soft: #e7eef6;
+	--success: #25734d;
+	--warning: #a65300;
 	--error: #b42318;
 	--hero-action-background: #fff;
 	--hero-action-foreground: var(--accent-strong);
@@ -51,6 +60,8 @@
 	--selline: #6b8aa9;
 	--accent-strong: #b5cff0;
 	--accent-soft: #172d45;
+	--success: #63d297;
+	--warning: #ffd166;
 	--error: #ff9a91;
 	--hero-action-background: var(--accent-strong);
 	--hero-action-foreground: var(--page);
@@ -80,5 +91,11 @@
 	:root {
 		--font-size-heading-1: var(--font-size-2xl);
 		--font-size-heading-2: var(--font-size-2xl);
+	}
+}
+
+@media (max-width: 600px) {
+	:root {
+		--font-size-tag-title: 36px;
 	}
 }
