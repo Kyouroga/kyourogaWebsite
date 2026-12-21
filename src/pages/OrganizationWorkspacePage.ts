@@ -18,6 +18,7 @@ export class OrganizationWorkspacePage extends BasePage {
 						<form class="member-login-form" data-member-login-form>
 							<div class="ideas-form-field"><label for="member-email">Email address</label><input id="member-email" name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" required /></div>
 							<div class="ideas-form-field"><label for="member-password">Password</label><div class="member-password-field"><input id="member-password" name="password" type="password" autocomplete="current-password" maxlength="128" required /><button class="member-password-toggle" type="button" data-password-toggle aria-label="Show password" aria-pressed="false">Show</button></div></div>
+							<div class="member-login-honeypot" aria-hidden="true"><label for="member-company-website">Leave this field empty</label><input id="member-company-website" name="company_website" type="text" tabindex="-1" autocomplete="off" /></div>
 							<button class="member-primary-button" type="submit" data-member-login-submit><span data-member-login-submit-label>Sign in</span></button>
 							<p class="member-workspace-status" data-member-login-status role="status" aria-live="polite"></p>
 						</form>
@@ -156,25 +157,25 @@ export class OrganizationWorkspacePage extends BasePage {
 
 						<section class="workspace-panel workspace-settings-panel" id="workspace-profile-panel" aria-labelledby="workspace-settings-title" data-workspace-settings hidden>
 							<div class="workspace-settings-page-heading">
-								<h1 id="workspace-settings-title">Account settings</h1>
-								<p>Manage your profile, account preferences, and security.</p>
+								<h1 id="workspace-settings-title" data-settings-page-title>Profile settings</h1>
+								<p data-settings-page-description>Manage how your profile appears to the organization.</p>
 							</div>
 							<div class="member-profile-layout">
 								<form class="member-profile-form" data-member-profile-form data-settings-content="profile">
 									<section class="workspace-settings-section" id="profile-details">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-user" aria-hidden="true"></i></span><div><h3>Profile details</h3><p>Only a Lead Developer can change your name or role. You can update your bio.</p></div></div>
 										<div class="profile-avatar-settings"><div class="profile-avatar-preview" data-profile-avatar-preview><span data-profile-avatar-initials aria-hidden="true">?</span><img data-profile-avatar-image alt="" hidden /></div><div class="profile-avatar-controls"><strong>Profile picture</strong><p>Upload a PNG, JPEG, or WebP image up to 2 MiB, or use your Discord avatar.</p><div class="profile-avatar-actions"><label class="member-secondary-button profile-avatar-file-label" for="profile-avatar-file"><i class="fa-regular fa-image" aria-hidden="true"></i> Choose image</label><input id="profile-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" data-profile-avatar-file /><button class="member-secondary-button" type="button" data-profile-discord-connect><i class="fa-brands fa-discord" aria-hidden="true"></i> Connect Discord</button><button class="member-secondary-button" type="button" data-profile-avatar-use-discord hidden>Use Discord avatar</button><button class="member-secondary-button" type="button" data-profile-avatar-use-upload hidden>Use uploaded picture</button><button class="member-secondary-button" type="button" data-profile-avatar-remove hidden>Remove image</button><button class="member-secondary-button" type="button" data-profile-discord-disconnect hidden>Disconnect Discord</button></div><p class="member-workspace-status profile-avatar-status" data-profile-avatar-status role="status" aria-live="polite" hidden></p></div></div>
-										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-name">Name <span aria-hidden="true">*</span></label><input id="profile-name" name="name" maxlength="100" disabled /></div><div class="ideas-form-field"><label for="profile-role">Role</label><input id="profile-role" name="role" maxlength="80" disabled /></div><div class="ideas-form-field member-form-wide"><label for="profile-bio">A little about you</label><textarea id="profile-bio" name="bio" rows="2" maxlength="250" required></textarea><small class="workspace-character-count" data-character-count-for="profile-bio">0 / 250 characters</small></div></div>
+										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-name">Name <span aria-hidden="true">*</span></label><input id="profile-name" name="name" maxlength="100" disabled /></div><div class="ideas-form-field"><label for="profile-role">Role</label><input id="profile-role" name="role" maxlength="80" disabled /></div><div class="ideas-form-field member-form-wide"><label for="profile-bio">A little about you <span aria-hidden="true">*</span></label><textarea id="profile-bio" name="bio" rows="2" maxlength="250" required></textarea><small class="workspace-character-count" data-character-count-for="profile-bio">0 / 250 characters</small></div></div>
 									</section>
 									<section class="workspace-settings-section" id="profile-links">
-										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-link" aria-hidden="true"></i></span><div><h3>Social links</h3><p>Add up to four links. Paste a domain or URL; https:// is added automatically.</p></div></div>
-										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-link-1">Link 1</label><input id="profile-link-1" name="profile_link_1" inputmode="url" placeholder="github.com/username" maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-2">Link 2</label><input id="profile-link-2" name="profile_link_2" inputmode="url" placeholder="instagram.com/username" maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-3">Link 3</label><input id="profile-link-3" name="profile_link_3" inputmode="url" placeholder="modrinth.com/user/username" maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-4">Link 4</label><input id="profile-link-4" name="profile_link_4" inputmode="url" placeholder="your-website.com" maxlength="300" /></div></div>
+										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-link" aria-hidden="true"></i></span><div><h3>Social links</h3><p>Add up to four website links.</p></div></div>
+										<div class="member-form-grid"><div class="ideas-form-field"><label for="profile-link-1">Link 1</label><input id="profile-link-1" name="profile_link_1" inputmode="url"  maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-2">Link 2</label><input id="profile-link-2" name="profile_link_2" inputmode="url"  maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-3">Link 3</label><input id="profile-link-3" name="profile_link_3" inputmode="url"  maxlength="300" /></div><div class="ideas-form-field"><label for="profile-link-4">Link 4</label><input id="profile-link-4" name="profile_link_4" inputmode="url"  maxlength="300" /></div></div>
 									</section>
 									<section class="workspace-settings-section" id="profile-public-note">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-file-lines" aria-hidden="true"></i></span><div><h3>Public note</h3><p>A short update shown on your profile.</p></div></div>
 										<div class="ideas-form-field"><label for="profile-note">A note for visitors</label><textarea id="profile-note" name="public_note" rows="2" maxlength="60" placeholder="What are you working on or thinking about?"></textarea><small>This note is public. <span class="workspace-character-count" data-character-count-for="profile-note">0 / 60 characters</span></small></div>
 									</section>
-									<div class="member-profile-actions"><p class="member-workspace-status" data-member-profile-status role="status" aria-live="polite"></p><button class="member-primary-button" type="submit">Save profile</button></div>
+									<div class="member-profile-actions"><p class="member-workspace-status" data-member-profile-status role="status" aria-live="polite"></p><button class="member-primary-button" type="submit" data-profile-save-button disabled>Save profile</button></div>
 								</form>
 								<section class="workspace-settings-content" data-settings-content="account" id="account" hidden>
 									<section class="workspace-settings-section">
@@ -218,7 +219,7 @@ export class OrganizationWorkspacePage extends BasePage {
 									<section class="workspace-security-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-key" aria-hidden="true"></i></span><div><h3>Password</h3><p>Use a unique passphrase with at least 14 characters.</p></div></div>
 										<p class="workspace-security-detail" data-password-changed><span class="app-skeleton app-skeleton-line app-skeleton-line--title" aria-hidden="true"></span></p>
-										<div class="ideas-form-field"><label for="current-password">Current password</label><div class="member-password-field"><input id="current-password" name="current_password" type="password" autocomplete="current-password" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show current password" aria-pressed="false">Show</button></div></div>
+										<div class="ideas-form-field"><label for="current-password">Current or temporary password</label><div class="member-password-field"><input id="current-password" name="current_password" type="password" autocomplete="current-password" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show current password" aria-pressed="false">Show</button></div></div>
 										<div class="ideas-form-field"><label for="new-password">New password</label><div class="member-password-field"><input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="14" maxlength="128" aria-describedby="password-strength-note" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show new password" aria-pressed="false">Show</button></div><meter class="workspace-password-strength" data-password-strength min="0" max="4" value="0" aria-label="Password strength"></meter><small id="password-strength-note" data-password-strength-label>Use a long, unique passphrase. Avoid personal details and reused passwords.</small></div>
 										<div class="ideas-form-field"><label for="confirm-password">Confirm new password</label><div class="member-password-field"><input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="14" maxlength="128" required /><button class="member-password-toggle" type="button" data-security-password-toggle aria-label="Show password confirmation" aria-pressed="false">Show</button></div><small data-password-match-note aria-live="polite"></small></div>
 										<p class="member-workspace-status" data-password-change-status role="status" aria-live="polite"></p>
@@ -228,13 +229,14 @@ export class OrganizationWorkspacePage extends BasePage {
 								<section class="workspace-settings-content workspace-settings-security-form" data-settings-content="sessions" id="security-sessions" hidden>
 									<section class="workspace-security-section">
 										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-solid fa-laptop" aria-hidden="true"></i></span><div><h3>Active sessions</h3><p>Review browsers signed in to your account and sign out other sessions.</p></div></div>
+										<p class="workspace-security-note">Browser identity is based on the client-reported user agent. Last-active times are server-recorded during authenticated activity checks and may lag by up to five minutes. This view does not infer a device location.</p>
 										<div class="workspace-security-list" data-active-sessions><article class="workspace-security-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article></div>
 										<div class="workspace-security-actions"><button class="member-secondary-button" type="button" data-revoke-other-sessions>Sign out other sessions</button><button class="member-secondary-button" type="button" data-revoke-all-sessions>Sign out all sessions</button></div>
 									</section>
 								</section>
 								<section class="workspace-settings-content workspace-settings-security-form" data-settings-content="security-log" id="security-log" hidden>
 									<section class="workspace-security-section">
-										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-clock" aria-hidden="true"></i></span><div><h3>Security log</h3><p>Successful sign-ins and important account security changes from the last 90 days.</p></div></div>
+										<div class="workspace-settings-section-heading"><span class="workspace-settings-section-icon"><i class="fa-regular fa-clock" aria-hidden="true"></i></span><div><h3>Security log</h3><p>Successful sign-ins, password failures logged after six attempts in one minute, and important security changes from the last 90 days.</p></div></div>
 										<div class="workspace-security-list" data-security-events><article class="workspace-security-item app-skeleton-security-item" aria-hidden="true"><span class="app-skeleton-copy"><span class="app-skeleton app-skeleton-line app-skeleton-line--title"></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></span><span class="app-skeleton app-skeleton-line app-skeleton-line--short"></span></article></div>
 									</section>
 								</section>
@@ -375,6 +377,10 @@ export class OrganizationWorkspacePage extends BasePage {
 										<label><input type="checkbox" name="is_public" /><span><strong>Public profile</strong><small>Show this member on the public organization page.</small></span></label>
 										<label data-admin-staff-toggle><input type="checkbox" name="is_admin_staff" /><span><strong>Admin Staff access</strong><small>Allow this member to manage organization accounts.</small></span></label>
 									</div>
+									<section class="workspace-managed-form-section workspace-member-password-section">
+										<div class="workspace-managed-form-section-heading"><h4>Password security</h4><p>Generate a temporary password and require the member to choose a new one at next sign-in.</p></div>
+										<button class="member-secondary-button" type="button" data-reset-member-password><i class="fa-solid fa-key" aria-hidden="true"></i> Reset password</button>
+									</section>
 									</div>
 									<div class="member-profile-actions workspace-edit-member-actions"><span class="member-workspace-status" data-managed-profile-status role="status" aria-live="polite"></span><div class="workspace-edit-member-action-buttons"><button class="member-secondary-button workspace-remove-member" type="button" data-remove-member><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Remove member</button><button class="member-secondary-button" type="button" data-close-managed-member>Cancel</button><button class="member-primary-button" type="submit"><i class="fa-regular fa-floppy-disk" aria-hidden="true"></i><span>Save changes</span></button></div></div>
 									</form>
@@ -410,13 +416,27 @@ export class OrganizationWorkspacePage extends BasePage {
 												</div>
 												<small>This role appears on the public organization profile.</small>
 											</div>
-											<div class="ideas-form-field"><label for="new-member-password">Temporary password</label><input id="new-member-password" name="password" type="password" minlength="14" maxlength="128" autocomplete="new-password" required /><small>Use at least 14 characters. Share it through a private channel.</small></div>
 										</div></section>
 										<div class="workspace-management-toggles workspace-add-member-permission" hidden><label data-new-member-admin-toggle><input type="checkbox" name="is_admin_staff" /><span><strong>Admin Staff access</strong><small>Grant additional organization-management permissions. This can be combined with any public role.</small></span></label></div>
-										<div class="workspace-add-member-security-note"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><p>The member can sign in as soon as the account is created. Share their temporary password securely.</p></div>
+										<div class="workspace-add-member-security-note"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><p>A strong temporary password will be generated and shown to you once after creation. Share it privately; the member must change it at first sign-in.</p></div>
 										</div>
 										<div class="member-profile-actions workspace-add-member-actions"><span class="member-workspace-status" data-add-member-status role="status" aria-live="polite"></span><div class="workspace-add-member-action-buttons"><button class="member-secondary-button" type="button" data-cancel-add-member>Cancel</button><button class="member-primary-button" type="submit"><i class="fa-solid fa-user-plus" aria-hidden="true"></i><span>Create account</span></button></div></div>
 									</form>
+								</div>
+							</dialog>
+							<dialog class="workspace-remove-member-dialog" data-temporary-password-dialog aria-labelledby="temporary-password-title" aria-describedby="temporary-password-message">
+								<div class="workspace-remove-member-dialog-content">
+									<div class="workspace-remove-member-dialog-icon" aria-hidden="true"><i class="fa-solid fa-key"></i></div>
+									<div class="workspace-remove-member-dialog-copy">
+										<p class="member-workspace-eyebrow">Share privately</p>
+										<h2 id="temporary-password-title" data-temporary-password-title>Temporary password</h2>
+										<p id="temporary-password-message" data-temporary-password-message></p>
+										<div class="ideas-form-field"><label for="temporary-member-password">Temporary password</label><input id="temporary-member-password" data-temporary-password-value type="text" readonly autocomplete="off" /></div>
+									</div>
+									<div class="workspace-remove-member-dialog-actions">
+										<button class="member-secondary-button" type="button" data-close-temporary-password>Close</button>
+										<button class="member-primary-button" type="button" data-copy-temporary-password>Copy password</button>
+									</div>
 								</div>
 							</dialog>
 							<dialog class="workspace-remove-member-dialog" data-remove-member-dialog aria-labelledby="remove-member-title" aria-describedby="remove-member-description">

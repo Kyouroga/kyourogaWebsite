@@ -18,6 +18,7 @@ interface OrganizationMember {
 	has_discord_avatar?: boolean;
 	is_admin_staff: boolean;
 	is_public: boolean;
+	password_reset_required?: boolean;
 }
 
 interface ApiMessage {
@@ -202,6 +203,13 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	const cancelRemoveMemberButton = app.querySelector<HTMLButtonElement>('[data-cancel-remove-member]');
 	const confirmRemoveMemberButton = app.querySelector<HTMLButtonElement>('[data-confirm-remove-member]');
 	const addMemberStatus = app.querySelector<HTMLElement>('[data-add-member-status]');
+	const resetMemberPasswordButton = app.querySelector<HTMLButtonElement>('[data-reset-member-password]');
+	const temporaryPasswordDialog = app.querySelector<HTMLDialogElement>('[data-temporary-password-dialog]');
+	const temporaryPasswordValue = app.querySelector<HTMLInputElement>('[data-temporary-password-value]');
+	const temporaryPasswordTitle = app.querySelector<HTMLElement>('[data-temporary-password-title]');
+	const temporaryPasswordMessage = app.querySelector<HTMLElement>('[data-temporary-password-message]');
+	const copyTemporaryPasswordButton = app.querySelector<HTMLButtonElement>('[data-copy-temporary-password]');
+	const closeTemporaryPasswordButton = app.querySelector<HTMLButtonElement>('[data-close-temporary-password]');
 	const managementStatus = app.querySelector<HTMLElement>('[data-management-status]');
 	const managedProfileStatus = app.querySelector<HTMLElement>('[data-managed-profile-status]');
 	const announcementForm = app.querySelector<HTMLFormElement>('[data-announcement-form]');
@@ -238,6 +246,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	}
 	// This state follows the signed-in user and controls which profile and management features are shown.
 	let currentMember: OrganizationMember | null = null;
+	let passwordResetRequired = false;
 	const newBlogButton = app.querySelector<HTMLButtonElement>('[data-blog-new]');
 	if (newBlogButton) newBlogButton.hidden = true;
 	let pendingDeletionRequestCount = 0;
@@ -255,19 +264,78 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	let sessionActive = false;
 	let sessionRefreshInFlight = false;
 	const normalizeProfileBio = (value: string): string => value.replace(/\s+/g, ' ').replace(/^ /, '');
+	let profileSaveBaseline = '';
+	const getProfileSaveState = (): string => {
+		if (!profileForm) return '';
+		const bio = profileForm.elements.namedItem('bio');
+		const publicNote = profileForm.elements.namedItem('public_note');
+		const links = [1, 2, 3, 4].map((index) => {
+			const input = profileForm.elements.namedItem(`profile_link_${index}`);
+			return input instanceof HTMLInputElement ? input.value.trim() : '';
+		});
+		return JSON.stringify({
+			bio: bio instanceof HTMLTextAreaElement ? normalizeProfileBio(bio.value).trim() : '',
+			publicNote: publicNote instanceof HTMLTextAreaElement ? publicNote.value.trim() : '',
+			links,
+			avatarSource: pendingAvatarSource,
+			removeUploadedAvatar,
+			stagedAvatarUpload: Boolean(stagedAvatarUploadKey),
+			hasSelectedAvatarFile: Boolean(profileAvatarFile?.files?.length),
+		});
+	};
+	const updateProfileSaveButton = (): void => {
+		const profileBio = profileForm?.elements.namedItem('bio');
+		const submitButton = profileForm?.querySelector<HTMLButtonElement>('button[type="submit"]');
+		if (profileBio instanceof HTMLTextAreaElement && submitButton) {
+			const bioPresent = normalizeProfileBio(profileBio.value).trim().length > 0;
+			submitButton.disabled = !bioPresent || getProfileSaveState() === profileSaveBaseline;
+		}
+	};
+	const showTemporaryPassword = (title: string, message: string, password: string): void => {
+		if (!temporaryPasswordDialog || !temporaryPasswordTitle || !temporaryPasswordMessage || !temporaryPasswordValue) return;
+		temporaryPasswordTitle.textContent = title;
+		temporaryPasswordMessage.textContent = message;
+		temporaryPasswordValue.value = password;
+		temporaryPasswordDialog.showModal();
+		document.documentElement.classList.add('workspace-modal-open');
+		document.body.classList.add('workspace-modal-open');
+		temporaryPasswordValue.focus();
+		temporaryPasswordValue.select();
+	};
+	temporaryPasswordDialog?.addEventListener('close', () => {
+		if (temporaryPasswordValue) temporaryPasswordValue.value = '';
+		if (copyTemporaryPasswordButton) copyTemporaryPasswordButton.textContent = 'Copy password';
+		if (app.querySelector('dialog[open]') === null) {
+			document.documentElement.classList.remove('workspace-modal-open');
+			document.body.classList.remove('workspace-modal-open');
+		}
+	});
+	closeTemporaryPasswordButton?.addEventListener('click', () => temporaryPasswordDialog?.close());
+	copyTemporaryPasswordButton?.addEventListener('click', async () => {
+		if (!temporaryPasswordValue?.value) return;
+		try {
+			await navigator.clipboard.writeText(temporaryPasswordValue.value);
+			copyTemporaryPasswordButton.textContent = 'Copied';
+		} catch (error) {
+			console.error('Could not copy a temporary member password.', error);
+			temporaryPasswordValue.focus();
+			temporaryPasswordValue.select();
+			copyTemporaryPasswordButton.textContent = 'Select and copy';
+		}
+	});
 	const updateCharacterCount = (field: HTMLInputElement | HTMLTextAreaElement): void => {
 		const counter = app.querySelector<HTMLElement>(`[data-character-count-for="${field.id}"]`);
 		if (counter && field.maxLength > 0) {
 			counter.textContent = `${field.value.length} / ${field.maxLength} characters`;
 		}
 	};
-	app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[maxlength], textarea[maxlength]').forEach((field) => {
-		if (!app.querySelector(`[data-character-count-for="${field.id}"]`)) return;
+	profileForm?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((field) => {
 		field.addEventListener('input', () => {
 			if (field.id === 'profile-bio') {
 				field.value = normalizeProfileBio(field.value);
 			}
 			updateCharacterCount(field);
+			updateProfileSaveButton();
 		});
 		updateCharacterCount(field);
 	});
@@ -409,7 +477,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				item.className = 'workspace-security-item';
 				const details = document.createElement('div');
 				const title = document.createElement('strong');
-				title.textContent = session.current ? 'This device' : (session.user_agent || 'Unknown browser or device');
+				title.textContent = session.current ? 'This browser session' : (session.user_agent || 'Client did not report a browser');
 				const subtitle = document.createElement('small');
 				subtitle.textContent = `${session.current ? 'Current session · ' : ''}Last active ${formatSecurityDate(session.last_seen_at || session.created_at)}`;
 				details.append(title, subtitle);
@@ -424,7 +492,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			}
 			const eventLabels: Record<string, string> = {
 				signed_in: 'Successful sign-in',
+				login_failed: 'Unsuccessful sign-in attempt',
 				password_changed: 'Password changed',
+				password_reset: 'Password reset by an organization manager',
 				sessions_revoked: 'Other sessions signed out',
 			};
 			const events = security.events.map((event) => {
@@ -523,7 +593,23 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			|| settingsViews.find((view) => settingsViewPaths[view] === normalizedPath)
 			|| 'profile';
 	};
-	const setSettingsView = (view: SettingsView): void => {
+	const setSettingsView = (requestedView: SettingsView): void => {
+		const view = passwordResetRequired ? 'password' : requestedView;
+		if (passwordResetRequired && requestedView !== 'password') {
+			window.history.replaceState(null, '', settingsViewPaths.password);
+		}
+		const settingsPageCopy: Record<SettingsView, { title: string; description: string }> = {
+			profile: { title: 'Profile settings', description: 'Manage how your profile appears to the organization.' },
+			account: { title: 'Profile settings', description: 'Review account information and deletion options.' },
+			appearance: { title: 'Profile settings', description: 'Set your theme, text size, contrast, and motion preferences.' },
+			password: { title: 'Security', description: 'Create a strong new password for your account.' },
+			sessions: { title: 'Security', description: 'See where and when your account is currently active.' },
+			'security-log': { title: 'Security', description: 'Review recent account security events.' },
+		};
+		const settingsPageTitle = app.querySelector<HTMLElement>('[data-settings-page-title]');
+		const settingsPageDescription = app.querySelector<HTMLElement>('[data-settings-page-description]');
+		if (settingsPageTitle) settingsPageTitle.textContent = settingsPageCopy[view].title;
+		if (settingsPageDescription) settingsPageDescription.textContent = settingsPageCopy[view].description;
 		app.querySelectorAll<HTMLElement>('[data-settings-content]').forEach((content) => {
 			content.hidden = content.dataset.settingsContent !== view;
 		});
@@ -535,7 +621,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				link.removeAttribute('aria-current');
 			}
 		});
-		if ((view === 'password' || view === 'sessions' || view === 'security-log') && !dashboard.hidden) {
+		if (!passwordResetRequired && (view === 'password' || view === 'sessions' || view === 'security-log') && !dashboard.hidden) {
 			void loadSecuritySettings();
 		}
 	};
@@ -684,8 +770,10 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		managedMemberDialog?.close();
 		removeMemberDialog?.close();
 		accountDeletionDialog?.close();
+		temporaryPasswordDialog?.close();
 		inbox.clear();
 		currentMember = null;
+		passwordResetRequired = false;
 		managedMembers = [];
 		loginForm?.reset();
 		managementNav?.setAttribute('hidden', '');
@@ -767,6 +855,10 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 	});
 
 	const showSection = (requestedSection: string, preserveSettingsMenus = false): void => {
+		if (passwordResetRequired && requestedSection !== 'profile') {
+			window.history.replaceState(null, '', settingsViewPaths.password);
+			requestedSection = 'profile';
+		}
 		const canManage = currentMember?.role === 'Lead Developer' || currentMember?.is_admin_staff === true;
 		if (requestedSection === 'management' && !canManage) {
 			window.history.replaceState(null, '', '/workspace');
@@ -848,6 +940,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			profileAvatarRemoveButton.hidden = (currentMember.has_uploaded_avatar !== true && !hasSelectedFile)
 				|| removeUploadedAvatar;
 		}
+		updateProfileSaveButton();
 	};
 
 	const fillProfile = (profile: OrganizationMember): void => {
@@ -902,7 +995,9 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				input.value = fieldName === 'bio' ? normalizeProfileBio(String(fieldValue)) : String(fieldValue);
 			}
 		}
+		profileSaveBaseline = getProfileSaveState();
 		profileForm.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[maxlength], textarea[maxlength]').forEach(updateCharacterCount);
+		updateProfileSaveButton();
 		if (accountName) {
 			accountName.textContent = profile.name;
 		}
@@ -986,9 +1081,22 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		}
 		const profileResponse = await response.json() as { profile: OrganizationMember };
 		fillProfile(profileResponse.profile);
+		passwordResetRequired = profileResponse.profile.password_reset_required === true;
 		login.hidden = true;
 		dashboard.hidden = false;
 		startSessionActivityTracking();
+		if (passwordResetRequired) {
+			window.history.replaceState(null, '', settingsViewPaths.password);
+			showSection('profile');
+			setSettingsView('password');
+			if (passwordChangeStatus) {
+				setStatus(passwordChangeStatus, 'Your temporary password must be changed before you can use the workspace.');
+			}
+			if (passwordChangedStatus) {
+				passwordChangedStatus.textContent = 'A temporary password is active. Choose a new password to continue.';
+			}
+			return;
+		}
 		const currentPath = window.location.pathname.replace(/\/+$/, '');
 		showSection(currentPath === '/workspace/settings' || currentPath.startsWith('/workspace/settings/')
 			? 'profile'
@@ -1105,6 +1213,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		pendingAvatarSource = 'upload';
 		removeUploadedAvatar = false;
 		setAvatarPreview(avatarPreviewObjectUrl);
+		updateProfileSaveButton();
 		syncAvatarControls();
 		setStatus(profileAvatarStatus, 'Image selected. Click Save profile to apply it.');
 	});
@@ -1363,7 +1472,12 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		});
 		const canRemove = currentMember?.is_admin_staff === true
 			|| (currentMember?.role === 'Lead Developer' && member.role !== 'Lead Developer');
+		const canResetPassword = currentMember !== null
+			&& (currentMember.is_admin_staff || currentMember.role === 'Lead Developer')
+			&& currentMember.id !== member.id
+			&& (member.role !== 'Lead Developer' || currentMember.is_admin_staff);
 		if (removeMemberButton) removeMemberButton.hidden = !canRemove;
+		if (resetMemberPasswordButton) resetMemberPasswordButton.hidden = !canResetPassword;
 		const saveButton = managedMemberForm?.querySelector<HTMLButtonElement>('button[type="submit"]');
 		if (saveButton) saveButton.hidden = !canEdit;
 		const memberActions = managedMemberForm?.querySelector<HTMLElement>('.workspace-edit-member-actions');
@@ -1779,7 +1893,6 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			name: String(formData.get('name') || ''),
 			email: String(formData.get('email') || ''),
 			role: String(formData.get('role') || ''),
-			password: String(formData.get('password') || ''),
 			is_admin_staff: formData.get('is_admin_staff') === 'on',
 		};
 		const button = addMemberForm.querySelector<HTMLButtonElement>('button[type="submit"]');
@@ -1795,14 +1908,60 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			if (!response.ok) {
 				throw new Error(await getApiMessage(response, 'Could not create this member account.'));
 			}
+			const result = await response.json() as { temporary_password?: string };
+			if (!result.temporary_password) {
+				throw new Error('The account was created, but its temporary password was not returned. Reset the member password before sharing credentials.');
+			}
 			addMemberForm.reset();
 			addMemberDialog?.close();
 			setStatus(managementStatus, 'Member account created.');
+			showTemporaryPassword(
+				'Member account created',
+				'Share this temporary password with the member using a private channel. It will only be shown once, and the member must change it at first sign-in.',
+				result.temporary_password,
+			);
 			await loadManagedMembers();
 		} catch (error) {
 			setStatus(addMemberStatus, error instanceof Error ? error.message : 'Could not create this member account.', true);
 		} finally {
 			if (button) button.disabled = false;
+		}
+	});
+
+	resetMemberPasswordButton?.addEventListener('click', async () => {
+		const member = managedMembers.find((entry) => entry.id === managedMemberSelect?.value);
+		if (!member || !await confirmWithModal(
+			'Reset this member password?',
+			'Their existing sessions will be signed out. A temporary password will be generated and shown once for you to share privately.',
+			'Generate temporary password',
+			{ context: 'Account security', icon: 'fa-key', tone: 'warning', action: 'warning' },
+		)) return;
+		resetMemberPasswordButton.disabled = true;
+		try {
+			const response = await fetch(`/api/member/management/members/${encodeURIComponent(member.id || '')}/password-reset`, {
+				method: 'POST',
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}',
+			});
+			if (!response.ok) {
+				throw new Error(await getApiMessage(response, 'Could not reset this member password.'));
+			}
+			const result = await response.json() as { message?: string; temporary_password?: string };
+			if (!result.temporary_password) {
+				throw new Error('The password was reset, but the temporary password was not returned. Reset it again before sharing credentials.');
+			}
+			managedMemberDialog?.close();
+			showTemporaryPassword(
+				'Temporary password generated',
+				'Share this password with the member using a private channel. It will only be shown once, and the member must change it at next sign-in.',
+				result.temporary_password,
+			);
+			setStatus(managementStatus, result.message || 'Temporary password generated.');
+		} catch (error) {
+			setStatus(managedProfileStatus, error instanceof Error ? error.message : 'Could not reset this member password.', true);
+		} finally {
+			resetMemberPasswordButton.disabled = false;
 		}
 	});
 
@@ -2122,7 +2281,15 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			updatePasswordFeedback();
 			updatePasswordMatch();
 			setStatus(passwordChangeStatus, 'Your password has been changed.');
-			await loadSecuritySettings();
+			if (passwordResetRequired) {
+				passwordResetRequired = false;
+				window.history.replaceState(null, '', '/workspace');
+				await loadProfile();
+				await loadWorkspaceData();
+				setStatus(passwordChangeStatus, 'Your password has been changed.');
+			} else {
+				await loadSecuritySettings();
+			}
 		} catch (error) {
 			setStatus(passwordChangeStatus, error instanceof Error ? error.message : 'Could not change your password.', true);
 		} finally {
@@ -3439,6 +3606,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 				body: JSON.stringify({
 					email: formData.get('email'),
 					password: formData.get('password'),
+					company_website: formData.get('company_website'),
 				}),
 			});
 			const result = await response.json() as { message?: string };
@@ -3448,7 +3616,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 			loginForm.reset();
 			await loadProfile();
 			if (!login.hidden) return;
-			await loadWorkspaceData();
+			if (!passwordResetRequired) await loadWorkspaceData();
 		} catch (error) {
 			const status = dashboard.hidden ? loginStatus : inboxStatus;
 			setStatus(status, error instanceof Error ? error.message : 'Could not sign in. Please try again.', true);
@@ -3468,13 +3636,19 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		event.preventDefault();
 		const submitButton = profileForm.querySelector<HTMLButtonElement>('button[type="submit"]');
 		const formData = new FormData(profileForm);
+		const bio = normalizeProfileBio(String(formData.get('bio') || '')).trim();
+		if (!bio) {
+			setStatus(profileStatus, 'Add a bio before saving your profile.', true);
+			updateProfileSaveButton();
+			return;
+		}
 		const profileLinks = [1, 2, 3, 4].map((index) => normalizeProfileLink(String(formData.get(`profile_link_${index}`) || '')));
 		if (profileLinks.some((link) => link === null)) {
 			setStatus(profileStatus, 'Enter up to four valid website links. https:// will be added automatically.', true);
 			return;
 		}
 		const profileChanges = {
-			bio: String(formData.get('bio') || ''),
+			bio,
 			profile_links: profileLinks.filter((link): link is string => Boolean(link)),
 			public_note: String(formData.get('public_note') || ''),
 			avatar_source: pendingAvatarSource,
@@ -3531,9 +3705,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		} catch (error) {
 			setStatus(profileStatus, error instanceof Error ? error.message : 'Could not save your profile.', true);
 		} finally {
-			if (submitButton) {
-				submitButton.disabled = false;
-			}
+			updateProfileSaveButton();
 		}
 	});
 
@@ -3569,7 +3741,7 @@ export function initializeOrganizationWorkspace(app: HTMLDivElement, inbox: Work
 		if (!login.hidden) {
 			return;
 		}
-		await loadWorkspaceData();
+		if (!passwordResetRequired) await loadWorkspaceData();
 	}).catch((error: unknown) => {
 		showLogin();
 		setStatus(loginStatus, error instanceof Error ? error.message : 'Could not load your profile.', true);

@@ -98,12 +98,14 @@ interface OrganizationMemberAccount extends OrganizationMemberProfile {
 	is_active?: number;
 	password_salt?: string;
 	password_hash?: string;
+	password_reset_required: boolean;
 }
 
-interface StoredOrganizationMemberAccount extends Omit<OrganizationMemberAccount, 'profile_links' | 'is_admin_staff' | 'is_public'> {
+interface StoredOrganizationMemberAccount extends Omit<OrganizationMemberAccount, 'profile_links' | 'is_admin_staff' | 'is_public' | 'password_reset_required'> {
 	profile_links: string;
 	is_admin_staff: number;
 	is_public: number;
+	password_reset_required: number;
 }
 
 interface StoredPublicOrganizationMember {
@@ -153,6 +155,10 @@ function jsonResponse(body: Record<string, unknown>, status: number): Response {
 
 function bytesToHex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function generateTemporaryPassword(): string {
+	return bytesToHex(crypto.getRandomValues(new Uint8Array(24)));
 }
 
 function hexToBytes(hexValue: string): Uint8Array<ArrayBuffer> {
@@ -296,13 +302,14 @@ async function getAuthenticatedMember(request: Request, env: WorkerEnvironment):
 	const tokenHash = await sha256(token);
 	const now = new Date().toISOString();
 	const member = await env.IDEAS_DB.prepare(
-		'SELECT m.id, m.name, m.email, m.role, m.bio, m.profile_links, m.public_note, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash, m.is_admin_staff, m.is_public FROM organization_member_sessions s JOIN organization_members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1',
+		'SELECT m.id, m.name, m.email, m.role, m.bio, m.profile_links, m.public_note, m.avatar_source, m.avatar_key, m.discord_user_id, m.discord_avatar_hash, m.is_admin_staff, m.is_public, m.password_reset_required FROM organization_member_sessions s JOIN organization_members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1',
 	).bind(tokenHash, now).first<StoredOrganizationMemberAccount>();
 	return member ? {
 		...member,
 		profile_links: parseProfileLinks(member.profile_links),
 		is_admin_staff: member.is_admin_staff === 1,
 		is_public: member.is_public === 1,
+		password_reset_required: member.password_reset_required === 1,
 	} : null;
 }
 
@@ -319,6 +326,14 @@ function isOrganizationMemberLogin(input: unknown): input is { email: string; pa
 		&& credentials.password.length <= 128;
 }
 
+function hasFilledLoginHoneypot(input: unknown): boolean {
+	return typeof input === 'object'
+		&& input !== null
+		&& 'company_website' in input
+		&& typeof input.company_website === 'string'
+		&& input.company_website.length > 0;
+}
+
 function apiMethodNotAllowed(): Response {
 	return jsonResponse({ message: 'Method not allowed.' }, 405);
 }
@@ -326,7 +341,20 @@ function apiMethodNotAllowed(): Response {
 async function requireOrganizationMember(request: Request, env: WorkerEnvironment): Promise<OrganizationMemberAccount | Response> {
 	try {
 		const member = await getAuthenticatedMember(request, env);
-		return member || jsonResponse({ message: 'Please sign in to continue.' }, 401);
+		if (!member) {
+			return jsonResponse({ message: 'Please sign in to continue.' }, 401);
+		}
+		if (member.password_reset_required) {
+			const url = new URL(request.url);
+			const isAllowedDuringPasswordReset = (url.pathname === '/api/member/profile' && request.method === 'GET')
+				|| (url.pathname === '/api/member/auth/password' && request.method === 'POST')
+				|| (url.pathname === '/api/member/auth/logout' && request.method === 'POST')
+				|| (url.pathname === '/api/member/auth/session' && request.method === 'GET');
+			if (!isAllowedDuringPasswordReset) {
+				return jsonResponse({ message: 'Set a new password before accessing the workspace.' }, 403);
+			}
+		}
+		return member;
 	} catch (error) {
 		console.error('Could not validate an organization member session.', error);
 		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
@@ -534,6 +562,9 @@ async function loginOrganizationMember(request: Request, env: WorkerEnvironment)
 		return jsonResponse({ message: 'Too many sign-in attempts. Please wait a minute and try again.' }, 429);
 	}
 	const loginRequest = await readJsonBody(request, 2048);
+	if (hasFilledLoginHoneypot(loginRequest)) {
+		return jsonResponse({ message: 'Email or password is incorrect.' }, 401);
+	}
 	if (!isOrganizationMemberLogin(loginRequest)) {
 		return jsonResponse({ message: 'Enter a valid email address and password.' }, 400);
 	}
@@ -551,7 +582,7 @@ async function loginOrganizationMember(request: Request, env: WorkerEnvironment)
 	let member: StoredOrganizationMemberAccount | null;
 	try {
 		member = await env.IDEAS_DB.prepare(
-			'SELECT id, name, email, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash FROM organization_members WHERE email = ? COLLATE NOCASE AND is_active = 1',
+			'SELECT id, name, email, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash, password_reset_required FROM organization_members WHERE email = ? COLLATE NOCASE AND is_active = 1',
 		).bind(email).first<StoredOrganizationMemberAccount>();
 	} catch (error) {
 		console.error('Could not look up an organization member account.', error);
@@ -570,6 +601,33 @@ async function loginOrganizationMember(request: Request, env: WorkerEnvironment)
 		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
 	}
 	if (!member || !passwordMatches) {
+		if (member) {
+			try {
+				const failedAt = new Date();
+				const minuteWindow = String(Math.floor(failedAt.getTime() / 60_000));
+				await env.IDEAS_DB.batch([
+					env.IDEAS_DB.prepare(
+						`INSERT INTO organization_member_login_failures (member_id, window_start, attempt_count)
+						VALUES (?, ?, 1)
+						ON CONFLICT(member_id) DO UPDATE SET
+							window_start = excluded.window_start,
+							attempt_count = CASE
+								WHEN organization_member_login_failures.window_start = excluded.window_start
+								THEN organization_member_login_failures.attempt_count + 1
+								ELSE 1
+							END`,
+					).bind(member.id, minuteWindow),
+					env.IDEAS_DB.prepare(
+						`INSERT INTO organization_member_security_events (id, member_id, event_type, user_agent, created_at)
+						SELECT ?, ?, 'login_failed', ?, ?
+						FROM organization_member_login_failures
+						WHERE member_id = ? AND window_start = ? AND attempt_count = 6`,
+					).bind(crypto.randomUUID(), member.id, getUserAgent(request), failedAt.toISOString(), member.id, minuteWindow),
+				]);
+			} catch (error) {
+				console.error('Could not record an unsuccessful organization member sign-in.', error);
+			}
+		}
 		return jsonResponse({ message: 'Email or password is incorrect.' }, 401);
 	}
 
@@ -586,6 +644,9 @@ async function loginOrganizationMember(request: Request, env: WorkerEnvironment)
 			).bind(tokenHash, member.id, createdAt.toISOString(), expiresAt, getUserAgent(request), createdAt.toISOString()),
 			securityEventStatement(env, member.id, 'signed_in', request, createdAt.toISOString()),
 			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_login_failures WHERE member_id = ?',
+			).bind(member.id),
+			env.IDEAS_DB.prepare(
 				'DELETE FROM organization_member_security_events WHERE created_at <= ?',
 			).bind(new Date(createdAt.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString()),
 		]);
@@ -593,7 +654,10 @@ async function loginOrganizationMember(request: Request, env: WorkerEnvironment)
 		console.error('Could not create an organization member session.', error);
 		return jsonResponse({ message: 'Sign-in is temporarily unavailable.' }, 503);
 	}
-	const response = jsonResponse({ message: 'Signed in.' }, 200);
+	const response = jsonResponse({
+		message: 'Signed in.',
+		password_reset_required: member.password_reset_required === 1,
+	}, 200);
 	response.headers.set('Set-Cookie', memberSessionCookie(request, env, token, SESSION_DURATION_SECONDS));
 	return response;
 }
@@ -632,7 +696,14 @@ async function refreshOrganizationMemberSession(request: Request, env: WorkerEnv
 		await env.IDEAS_DB.prepare(
 			'UPDATE organization_member_sessions SET expires_at = ?, last_seen_at = ? WHERE token_hash = ? AND expires_at > ?',
 		).bind(expiresAt, now.toISOString(), await sha256(token), now.toISOString()).run();
-		const response = jsonResponse({ member: { id: member.id, name: member.name, email: member.email } }, 200);
+		const response = jsonResponse({
+			member: {
+				id: member.id,
+				name: member.name,
+				email: member.email,
+				password_reset_required: member.password_reset_required,
+			},
+		}, 200);
 		response.headers.set('Set-Cookie', memberSessionCookie(request, env, token, SESSION_DURATION_SECONDS));
 		return response;
 	} catch (error) {
@@ -687,7 +758,7 @@ async function changeOrganizationMemberPassword(request: Request, env: WorkerEnv
 		const expiresAt = new Date(createdAt.getTime() + SESSION_DURATION_SECONDS * 1000).toISOString();
 		await env.IDEAS_DB.batch([
 			env.IDEAS_DB.prepare(
-				'UPDATE organization_members SET password_salt = ?, password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?',
+				'UPDATE organization_members SET password_salt = ?, password_hash = ?, password_changed_at = ?, password_reset_required = 0, updated_at = ? WHERE id = ?',
 			).bind(bytesToHex(salt), passwordHash, createdAt.toISOString(), createdAt.toISOString(), member.id),
 			env.IDEAS_DB.prepare(
 				'DELETE FROM organization_member_sessions WHERE member_id = ?',
@@ -697,7 +768,7 @@ async function changeOrganizationMemberPassword(request: Request, env: WorkerEnv
 			).bind(sessionHash, member.id, createdAt.toISOString(), expiresAt, getUserAgent(request), createdAt.toISOString()),
 			securityEventStatement(env, member.id, 'password_changed', request, createdAt.toISOString()),
 		]);
-		const response = jsonResponse({ message: 'Your password has been changed.' }, 200);
+		const response = jsonResponse({ message: 'Your password has been changed.', password_reset_required: false }, 200);
 		response.headers.set('Set-Cookie', memberSessionCookie(request, env, sessionToken, SESSION_DURATION_SECONDS));
 		return response;
 	} catch (error) {
@@ -828,6 +899,7 @@ async function getOrganizationMemberProfile(request: Request, env: WorkerEnviron
 			has_discord_avatar: Boolean(member.discord_user_id),
 			is_admin_staff: member.is_admin_staff,
 			is_public: member.is_public,
+			password_reset_required: member.password_reset_required,
 		},
 	}, 200);
 }
@@ -1584,28 +1656,26 @@ async function createManagedOrganizationMember(request: Request, env: WorkerEnvi
 	}
 	const input = await readJsonBody(request, 4096);
 	if (typeof input !== 'object' || input === null) {
-		return jsonResponse({ message: 'Enter the member details and an initial password.' }, 400);
+		return jsonResponse({ message: 'Enter the member details.' }, 400);
 	}
 	const values = input as Record<string, unknown>;
 	const email = typeof values.email === 'string' ? values.email.trim().toLowerCase() : '';
 	const name = typeof values.name === 'string' ? values.name.trim() : '';
 	const role = values.role;
-	const password = values.password;
-	const isLead = actor.role === 'Lead Developer' && !actor.is_admin_staff;
+	const password = generateTemporaryPassword();
 	if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254
 		|| !name || name.length > 100
-		|| typeof password !== 'string' || password.length < 14 || password.length > 128
 		|| !isOrganizationRole(role)
 		|| (role === 'Lead Developer' && !actor.is_admin_staff)
 		|| (values.is_admin_staff !== undefined && typeof values.is_admin_staff !== 'boolean')
 		|| (values.is_admin_staff === true && !actor.is_admin_staff)) {
-		return jsonResponse({ message: 'Check the email, name, role permissions, and password (14–128 characters).' }, 400);
+		return jsonResponse({ message: 'Check the email, name, and role permissions.' }, 400);
 	}
 	const salt = crypto.getRandomValues(new Uint8Array(16));
 	try {
 		const createdAt = new Date().toISOString();
 		await env.IDEAS_DB.prepare(
-			'INSERT INTO organization_members (id, email, name, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash, is_active, created_at, updated_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?)',
+			'INSERT INTO organization_members (id, email, name, role, bio, profile_links, public_note, is_admin_staff, is_public, password_salt, password_hash, is_active, created_at, updated_at, password_changed_at, password_reset_required) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?, ?, NULL, 1)',
 		).bind(
 			crypto.randomUUID(),
 			email,
@@ -1619,15 +1689,64 @@ async function createManagedOrganizationMember(request: Request, env: WorkerEnvi
 			await hashPassword(password, salt),
 			createdAt,
 			createdAt,
-			createdAt,
 		).run();
-		return jsonResponse({ message: 'Member account created.' }, 201);
+		return jsonResponse({ message: 'Member account created.', temporary_password: password }, 201);
 	} catch (error) {
 		if (error instanceof Error && /unique constraint/i.test(error.message)) {
 			return jsonResponse({ message: 'An account already exists for that email address.' }, 409);
 		}
 		console.error('Could not create an organization member account.', error);
 		return jsonResponse({ message: 'The member account could not be created right now.' }, 503);
+	}
+}
+
+async function resetManagedOrganizationMemberPassword(
+	request: Request,
+	env: WorkerEnvironment,
+	targetId: string,
+): Promise<Response> {
+	if (!hasSameOrigin(request, env)) {
+		return jsonResponse({ message: 'The member password could not be reset.' }, 403);
+	}
+	const actor = await requireOrganizationMember(request, env);
+	if (actor instanceof Response) {
+		return actor;
+	}
+	if (!canManageOrganization(actor) || actor.id === targetId) {
+		return jsonResponse({ message: 'You do not have permission to reset this member password.' }, 403);
+	}
+	const temporaryPassword = generateTemporaryPassword();
+	const salt = crypto.getRandomValues(new Uint8Array(16));
+	try {
+		const target = await env.IDEAS_DB.prepare(
+			'SELECT id, role FROM organization_members WHERE id = ? AND is_active = 1',
+		).bind(targetId).first<{ id: string; role: string }>();
+		if (!target) {
+			return jsonResponse({ message: 'That organization member could not be found.' }, 404);
+		}
+		if (target.role === 'Lead Developer' && !actor.is_admin_staff) {
+			return jsonResponse({ message: 'Only Admin Staff can reset a Lead Developer password.' }, 403);
+		}
+		const resetAt = new Date().toISOString();
+		await env.IDEAS_DB.batch([
+			env.IDEAS_DB.prepare(
+				'UPDATE organization_members SET password_salt = ?, password_hash = ?, password_changed_at = NULL, password_reset_required = 1, updated_at = ? WHERE id = ? AND is_active = 1',
+			).bind(bytesToHex(salt), await hashPassword(temporaryPassword, salt), resetAt, targetId),
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_sessions WHERE member_id = ?',
+			).bind(targetId),
+			env.IDEAS_DB.prepare(
+				'DELETE FROM organization_member_login_failures WHERE member_id = ?',
+			).bind(targetId),
+			securityEventStatement(env, targetId, 'password_reset', request, resetAt),
+		]);
+		return jsonResponse({
+			message: 'Temporary password generated. Share it privately; it will only be shown once.',
+			temporary_password: temporaryPassword,
+		}, 200);
+	} catch (error) {
+		console.error('Could not reset an organization member password.', error);
+		return jsonResponse({ message: 'The member password could not be reset right now.' }, 503);
 	}
 }
 
@@ -2490,6 +2609,12 @@ async function handleOrganizationMemberApi(request: Request, env: WorkerEnvironm
 		}
 		return request.method === 'POST' ? createManagedOrganizationMember(request, env) : apiMethodNotAllowed();
 	}
+	const managedMemberPasswordResetRoute = url.pathname.match(/^\/api\/member\/management\/members\/([0-9a-f-]{36})\/password-reset$/i);
+	if (managedMemberPasswordResetRoute) {
+		return request.method === 'POST'
+			? resetManagedOrganizationMemberPassword(request, env, managedMemberPasswordResetRoute[1])
+			: apiMethodNotAllowed();
+	}
 	const managedMemberRoute = url.pathname.match(/^\/api\/member\/management\/members\/([0-9a-f-]{36})$/i);
 	if (managedMemberRoute) {
 		if (request.method === 'DELETE') {
@@ -3049,6 +3174,17 @@ async function cleanupExpiredIdeaSubmissionLimits(env: WorkerEnvironment): Promi
 	}
 }
 
+async function cleanupExpiredOrganizationMemberSecurityEvents(env: WorkerEnvironment): Promise<void> {
+	const expirationDate = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+	try {
+		await env.IDEAS_DB.prepare(
+			'DELETE FROM organization_member_security_events WHERE created_at <= ?',
+		).bind(expirationDate).run();
+	} catch (error) {
+		console.error('Could not clean up expired organization member security events.', error);
+	}
+}
+
 async function localEmailPreviewPage(request: Request, env: WorkerEnvironment): Promise<Response> {
 	const hostname = new URL(request.url).hostname;
 	const localHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
@@ -3102,6 +3238,7 @@ export default {
 		context.waitUntil(completeScheduledOrganizationMemberDeletions(env));
 		if (new Date().getUTCMinutes() === 0) {
 			context.waitUntil(cleanupExpiredIdeaSubmissionLimits(env));
+			context.waitUntil(cleanupExpiredOrganizationMemberSecurityEvents(env));
 		}
 	},
 	async fetch(request: Request, env: WorkerEnvironment): Promise<Response> {

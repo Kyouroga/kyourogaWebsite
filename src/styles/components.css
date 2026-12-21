@@ -1022,6 +1022,7 @@ h1 { margin: 0; font-family: var(--font-body); font-size: var(--font-size-headin
 	.member-login-heading > p:last-child { max-width: 34ch; margin: 0; color: var(--muted); font-size: var(--font-size-sm); line-height: 1.6; }
 	.member-login-form { display: grid; gap: 18px; }
 	.member-login-form .ideas-form-field { gap: 8px; }
+	.member-login-honeypot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.member-password-field { display: flex; min-height: 48px; align-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 	.member-password-field:focus-within { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent); }
 	.member-password-field input { min-width: 0; flex: 1 1 auto; border: 0; outline: 0; }
@@ -1223,6 +1224,8 @@ h1 { margin: 0; font-family: var(--font-body); font-size: var(--font-size-headin
 	.workspace-edit-member-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 24px var(--workspace-edit-member-inline-padding); }
 	.workspace-edit-member-dialog > .workspace-edit-member-form .workspace-managed-form-section { gap: 15px; }
 	.workspace-edit-member-dialog > .workspace-edit-member-form .workspace-managed-form-section + .workspace-managed-form-section { padding-top: 20px; }
+	.workspace-edit-member-dialog .workspace-member-password-section { gap: 12px; margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
+	.workspace-edit-member-dialog .workspace-member-password-section > button { justify-self: start; gap: 8px; }
 	.workspace-edit-member-dialog .workspace-management-toggles { gap: 16px 24px; }
 	.workspace-managed-role-label { color: var(--ink); font-size: var(--font-size-xs); font-weight: 700; }
 	.workspace-managed-role-menu { z-index: 5; }
@@ -1261,6 +1264,7 @@ h1 { margin: 0; font-family: var(--font-body); font-size: var(--font-size-headin
 	.workspace-security-section:last-child { border-bottom: 0; padding-bottom: 0; }
 	.workspace-security-section .ideas-form-field { max-width: 520px; }
 	.workspace-security-detail { margin: 0; color: var(--muted); font-size: var(--font-size-xs); }
+	.workspace-security-note { margin: 0; color: var(--muted); font-size: var(--font-size-xs); line-height: 1.55; }
 	.workspace-password-strength { width: min(100%, 520px); height: 8px; accent-color: var(--accent); }
 	.workspace-password-strength + small { color: var(--muted); line-height: 1.5; }
 	.workspace-security-list { display: grid; gap: 9px; }

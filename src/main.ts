@@ -18,6 +18,15 @@ void document.fonts.ready.catch((error: unknown) => {
 	console.error('Could not preload navigation icon fonts.', error);
 });
 
+console.warn(
+	'%cSTOP: AUTHORIZED USE ONLY',
+	'color: #b91c1c; font-size: 24px; font-weight: 900; padding: 6px 0;',
+);
+console.warn(
+	'%cThis browser console is for authorized diagnostics. Do not paste code or commands here. Use this website only as authorized.',
+	'color: #b91c1c; font-size: 14px; font-weight: 700;',
+);
+
 // This is the entry point for the whole site: find the page container, then choose what to render below.
 const app = document.querySelector<HTMLDivElement>('#app');
 

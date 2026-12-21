@@ -12,6 +12,7 @@ function createEnvironment(
 	passwordCredentials?: { password_salt: string; password_hash: string },
 	deletionRequest?: { member_id: string; status: string },
 	blogPostAuthorId = targetId,
+	passwordResetRequired = false,
 ) {
 	const updates: Array<{ query: string; values: string[] }> = [];
 	const preparedStatements: Array<{ query: string; values: string[] }> = [];
@@ -32,6 +33,7 @@ function createEnvironment(
 		discord_avatar_hash: '',
 		is_admin_staff: isAdminStaff ? 1 : 0,
 		is_public: 1,
+		password_reset_required: passwordResetRequired ? 1 : 0,
 	};
 	const environment = {
 		ASSETS: { fetch: async () => new Response() },
@@ -67,6 +69,11 @@ function createEnvironment(
 					async first<T>() {
 						if (query.includes('FROM organization_member_sessions')) {
 							return memberRow as T;
+						}
+						if (query.includes('FROM organization_members WHERE email = ? COLLATE NOCASE')) {
+							return passwordCredentials
+								? { ...memberRow, password_salt: passwordCredentials.password_salt, password_hash: passwordCredentials.password_hash } as T
+								: null;
 						}
 						if (query.includes('SELECT * FROM blog_posts WHERE id = ?')) {
 							return { id: targetId, author_id: blogPostAuthorId, status: 'published', published_at: null } as T;
@@ -924,5 +931,133 @@ describe('organization member permissions', () => {
 
 		expect(response.status).toBe(403);
 		expect(updates).toHaveLength(0);
+	});
+
+	it('records an unsuccessful sign-in only on the sixth wrong password in the same minute', async () => {
+		const salt = '00112233445566778899aabbccddeeff';
+		const password_hash = await hashPassword('Correct-password-123!', salt);
+		const { environment, batchStatements } = createEnvironment('Developer', false, 'Developer', {
+			password_salt: salt,
+			password_hash,
+		});
+		for (let attempt = 1; attempt <= 6; attempt += 1) {
+			const response = await worker.fetch(new Request('https://kyouroga.example/api/member/auth/login', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Origin: 'https://kyouroga.example',
+					'CF-Connecting-IP': '192.0.2.10',
+					'User-Agent': 'Security test browser',
+				},
+				body: JSON.stringify({ email: 'member@example.org', password: 'Wrong-password-123!' }),
+			}), environment);
+
+			expect(response.status).toBe(401);
+		}
+
+		const eventStatements = batchStatements.filter((statement) =>
+			statement.query.includes('INSERT INTO organization_member_security_events'),
+		);
+		expect(eventStatements).toHaveLength(6);
+		expect(eventStatements.every((statement) => statement.query.includes('attempt_count = 6'))).toBe(true);
+		expect(eventStatements[0].values[1]).toBe('87654321-4321-4321-4321-210987654321');
+		expect(eventStatements[0].values[2]).toBe('Security test browser');
+	});
+
+	it('rejects a filled sign-in honeypot without looking up an account', async () => {
+		const { environment, preparedStatements } = createEnvironment('Developer');
+		const response = await worker.fetch(new Request('https://kyouroga.example/api/member/auth/login', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Origin: 'https://kyouroga.example',
+				'CF-Connecting-IP': '192.0.2.10',
+			},
+			body: JSON.stringify({
+				email: 'member@example.org',
+				password: 'any-password',
+				company_website: 'https://spam.example',
+			}),
+		}), environment);
+
+		expect(response.status).toBe(401);
+		expect(preparedStatements.some((statement) =>
+			statement.query.includes('FROM organization_members WHERE email = ? COLLATE NOCASE'),
+		)).toBe(false);
+	});
+
+	it('generates a temporary password and marks new member accounts for first-sign-in change', async () => {
+		const { environment, updates } = createEnvironment('Lead Developer', true);
+		const response = await worker.fetch(memberRequest('/api/member/management/members', 'POST', {
+			name: 'New Member',
+			email: 'new-member@example.org',
+			role: 'Developer',
+			is_admin_staff: false,
+		}), environment);
+		const result = await response.json() as { temporary_password: string };
+
+		expect(response.status).toBe(201);
+		expect(result.temporary_password).toMatch(/^[0-9a-f]{48}$/);
+		expect(updates[0].query).toContain('password_reset_required');
+		expect(updates[0].query).toContain('NULL, 1)');
+	});
+
+	it('resets another member password and revokes their sessions', async () => {
+		const { environment, batchStatements } = createEnvironment('Lead Developer', true);
+		const response = await worker.fetch(memberRequest(`/api/member/management/members/${targetId}/password-reset`, 'POST', {}), environment);
+		const result = await response.json() as { temporary_password: string };
+
+		expect(response.status).toBe(200);
+		expect(result.temporary_password).toMatch(/^[0-9a-f]{48}$/);
+		expect(batchStatements.some((statement) =>
+			statement.query.includes('password_reset_required = 1'),
+		)).toBe(true);
+		expect(batchStatements.some((statement) =>
+			statement.query.includes('DELETE FROM organization_member_sessions WHERE member_id = ?'),
+		)).toBe(true);
+		expect(batchStatements.some((statement) =>
+			statement.query.includes('INSERT INTO organization_member_security_events')
+				&& statement.values[2] === 'password_reset',
+		)).toBe(true);
+	});
+
+	it('does not let a member reset their own password through member management', async () => {
+		const { environment } = createEnvironment('Lead Developer', true);
+		const response = await worker.fetch(memberRequest(
+			'/api/member/management/members/87654321-4321-4321-4321-210987654321/password-reset',
+			'POST',
+			{},
+		), environment);
+
+		expect(response.status).toBe(403);
+	});
+
+	it('blocks normal workspace APIs until the member changes a temporary password', async () => {
+		const { environment } = createEnvironment('Developer', false, 'Developer', undefined, undefined, targetId, true);
+		const response = await worker.fetch(memberRequest('/api/member/ideas'), environment);
+
+		expect(response.status).toBe(403);
+		await expect(response.json()).resolves.toMatchObject({
+			message: 'Set a new password before accessing the workspace.',
+		});
+	});
+
+	it('allows a member to replace a temporary password and clears the reset requirement', async () => {
+		const salt = '00112233445566778899aabbccddeeff';
+		const password_hash = await hashPassword('temporary-password', salt);
+		const { environment, batchStatements } = createEnvironment('Developer', false, 'Developer', {
+			password_salt: salt,
+			password_hash,
+		}, undefined, targetId, true);
+		const response = await worker.fetch(memberRequest('/api/member/auth/password', 'POST', {
+			current_password: 'temporary-password',
+			new_password: 'My-new-unique-password-123!',
+			confirm_password: 'My-new-unique-password-123!',
+		}), environment);
+
+		expect(response.status).toBe(200);
+		expect(batchStatements.some((statement) =>
+			statement.query.includes('password_reset_required = 0'),
+		)).toBe(true);
 	});
 });
