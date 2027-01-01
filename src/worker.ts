@@ -2747,7 +2747,7 @@ async function sendConfirmationEmail(
 <p style="margin:14px 0 0;color:#17283f;font-size:15px;font-weight:700;">The Kyouroga team</p></div>
 <div style="padding:21px 20px;background:#f1f5f9;text-align:center;"><div style="color:#17283f;font-size:14px;font-weight:700;">Stay in touch</div>
 <div style="margin-top:12px;font-size:13px;"><a href="https://kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Website</a><a href="https://kyouroga.org/projects/" style="margin:0 8px;color:#315d9b;text-decoration:none;">Projects</a><a href="https://github.com/Kyouroga" style="margin:0 8px;color:#315d9b;text-decoration:none;">GitHub</a><a href="mailto:support@kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Contact</a></div>
-<div style="height:1px;margin:18px 0 13px;background:#d0dbe7;"></div><div style="color:#60738a;font-size:12px;line-height:1.6;">© 2026 Kyouroga<br>You received this message because you shared an idea with us.</div></div>
+<div style="height:1px;margin:18px 0 13px;background:#d0dbe7;"></div><div style="color:#60738a;font-size:12px;line-height:1.6;">© 2027 Kyouroga<br>You received this message because you shared an idea with us.</div></div>
 </div></body></html>`;
 	const text = `Hi ${submission.name.trim()},
 
@@ -2808,7 +2808,7 @@ https://kyouroga.org`;
           <a href="mailto:support@kyouroga.org" style="margin:0 8px;color:#315d9b;text-decoration:none;">Contact</a>
         </div>
         <div style="height:1px;margin:18px 0 13px;background:#d0dbe7;"></div>
-        <div style="color:#60738a;font-size:12px;line-height:1.6;">© 2026 Kyouroga<br>You received this message because you shared an idea with us.</div>
+        <div style="color:#60738a;font-size:12px;line-height:1.6;">© 2027 Kyouroga<br>You received this message because you shared an idea with us.</div>
       </div>
     </div>
   </body>

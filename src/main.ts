@@ -314,7 +314,7 @@ if (app) {
 			</div>
 			<img class="site-footer-logo" src="/kyouroga-logo-outline.svg" alt="" />
 			<div class="site-footer-bottom">
-				<span class="site-footer-copyright">© 2026 Kyouroga</span>
+				<span class="site-footer-copyright">© 2027 Kyouroga</span>
 				<div class="site-footer-actions">
 					<a class="footer-utility-link" href="/privacy-policy">Privacy policy</a>
 					<span class="footer-divider" aria-hidden="true"><svg viewBox="0 0 1 14" focusable="false"><path d="M0.5 0v14" /></svg></span>
